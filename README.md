@@ -1,10 +1,19 @@
-# Vixar ID Go SDK (work in progress)
+# Vixar ID Go SDK (alpha)
 
 An independent OpenID Connect client for public and confidential applications.
-This package is not released. It uses `go-oidc` for ID-token verification and
+This alpha preview may change; verify your integration and security requirements
+before production use. It uses `go-oidc` for ID-token verification and
 `golang.org/x/oauth2` for OAuth and PKCE; it does not import private Vixar code.
 The module targets Go 1.25 and newer; use a currently supported, patched Go
 toolchain when building production services.
+
+Install the preview:
+
+```sh
+go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.1
+```
+
+Configure the client and start a login:
 
 ```go
 client, err := id.New(ctx, id.Config{
