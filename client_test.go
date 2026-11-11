@@ -118,6 +118,16 @@ func TestLogin(t *testing.T) {
 	if _, err := client.Complete(context.Background(), callback, wrong); !errors.Is(err, id.ErrInvalid) {
 		t.Fatal("accepted incorrect state")
 	}
+	duplicate := *callback
+	duplicate.RawQuery += "&state=" + url.QueryEscape(transaction.State)
+	if _, err := client.Complete(context.Background(), &duplicate, transaction); !errors.Is(err, id.ErrInvalid) {
+		t.Fatal("accepted duplicate state")
+	}
+	wrongCallback := *callback
+	wrongCallback.Path = "/other"
+	if _, err := client.Complete(context.Background(), &wrongCallback, transaction); !errors.Is(err, id.ErrInvalid) {
+		t.Fatal("accepted a different callback path")
+	}
 	wrong = transaction
 	wrong.Nonce = strings.Repeat("x", 43)
 	if _, err := client.Complete(context.Background(), callback, wrong); err == nil {
@@ -136,6 +146,8 @@ func TestLogin(t *testing.T) {
 	}
 	for _, claims := range []map[string]any{
 		{"aud": "other-app"}, {"iss": "https://other.example"}, {"exp": time.Now().Add(-time.Minute).Unix()},
+		{"sub": ""}, {"iat": time.Now().Add(time.Hour).Unix()}, {"azp": "other-app"},
+		{"aud": []string{"app", "another"}}, {"at_hash": "wrong"},
 	} {
 		overrides = claims
 		if _, err := client.Complete(context.Background(), callback, transaction); err == nil {
