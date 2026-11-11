@@ -14,12 +14,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
+
+const defaultCacheTTL = 5 * time.Minute
 
 var (
 	// ErrInvalid indicates invalid configuration, a callback or token claims.
@@ -48,6 +51,8 @@ type Config struct {
 	RedirectURI  string
 	Scopes       []string
 	HTTPClient   *http.Client
+	// CacheTTL limits signing-key caching and LazyClient discovery caching. Zero uses five minutes.
+	CacheTTL time.Duration
 	// MaxTokenResponseBytes bounds token endpoint responses. Zero uses 64 KiB.
 	MaxTokenResponseBytes int64
 }
@@ -57,6 +62,9 @@ type Client struct {
 	config           oauth2.Config
 	provider         *oidc.Provider
 	verifier         *oidc.IDTokenVerifier
+	verifierMu       sync.Mutex
+	verifierExpires  time.Time
+	cacheTTL         time.Duration
 	http             *http.Client
 	introspectionURL string
 	revocationURL    string
@@ -78,7 +86,7 @@ type Result struct {
 
 // New discovers the configured trusted issuer.
 func New(ctx context.Context, cfg Config) (*Client, error) {
-	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 {
+	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
 		return nil, errInvalid
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -133,9 +141,29 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{
 		config: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
 			RedirectURL: cfg.RedirectURI, Endpoint: endpoint, Scopes: scopes},
-		provider: provider, verifier: provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}), http: client,
+		provider: provider, cacheTTL: cacheTTL(cfg.CacheTTL), http: client,
 		introspectionURL: metadata.IntrospectionURL, revocationURL: metadata.RevocationURL, userinfoURL: metadata.UserInfoURL,
 	}, nil
+}
+
+func cacheTTL(ttl time.Duration) time.Duration {
+	if ttl == 0 {
+		return defaultCacheTTL
+	}
+	return ttl
+}
+
+func (c *Client) currentVerifier() *oidc.IDTokenVerifier {
+	c.verifierMu.Lock()
+	defer c.verifierMu.Unlock()
+	now := time.Now()
+	if c.verifier == nil || !now.Before(c.verifierExpires) {
+		// The key set retains this context; do not retain an individual request's values.
+		ctx := oidc.ClientContext(context.Background(), c.http)
+		c.verifier = c.provider.VerifierContext(ctx, &oidc.Config{ClientID: c.config.ClientID})
+		c.verifierExpires = now.Add(c.cacheTTL)
+	}
+	return c.verifier
 }
 
 // Introspection is the provider's response. The caller must enforce its own
@@ -355,7 +383,7 @@ func (c *Client) ExchangeCode(ctx context.Context, code, codeVerifier, nonce str
 	if !ok || raw == "" || !strings.EqualFold(token.TokenType, "Bearer") {
 		return Result{}, errInvalid
 	}
-	idToken, err := c.verifier.Verify(ctx, raw)
+	idToken, err := c.currentVerifier().Verify(ctx, raw)
 	if err != nil || idToken.Nonce != nonce || idToken.Subject == "" ||
 		idToken.IssuedAt.IsZero() || idToken.IssuedAt.After(time.Now()) {
 		return Result{}, errInvalid

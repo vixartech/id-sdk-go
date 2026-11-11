@@ -32,6 +32,14 @@ For a service whose public endpoints must start while ID is unavailable,
 its `Client(ctx)` when authentication is needed; failed discovery is retried
 on a later call. Configure bounded HTTP timeouts and cancellation.
 
+Signing keys are cached for at most five minutes by default. `Config.CacheTTL`
+changes this duration; negative values are invalid. `LazyClient` also refreshes
+issuer discovery after that interval and does not fall back to expired metadata
+when discovery fails. A client returned by `New` keeps its original discovery
+metadata, so use `LazyClient` and request its client for each operation when
+endpoint changes must be picked up automatically. In-flight operations can
+finish using the client and keys they already acquired.
+
 The preview also exposes token introspection, UserInfo, refresh and revocation. The
 resource server must enforce its own client, audience, scope, expiry and access
 policy after introspection. These methods have not yet been validated against

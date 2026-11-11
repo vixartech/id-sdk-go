@@ -3,19 +3,21 @@ package id
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // LazyClient defers issuer discovery until an authenticated operation needs it.
 // Failed discovery is not cached, so later requests can recover after an outage.
 type LazyClient struct {
-	config Config
-	gate   chan struct{}
-	client *Client
+	config    Config
+	gate      chan struct{}
+	client    *Client
+	expiresAt time.Time
 }
 
 // NewLazyClient validates configuration without contacting the issuer.
 func NewLazyClient(cfg Config) (*LazyClient, error) {
-	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 {
+	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
 		return nil, ErrInvalid
 	}
 	cfg.Scopes = slices.Clone(cfg.Scopes)
@@ -43,7 +45,7 @@ func (l *LazyClient) Client(ctx context.Context) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if l.client != nil {
+	if l.client != nil && time.Now().Before(l.expiresAt) {
 		return l.client, nil
 	}
 	client, err := New(ctx, l.config)
@@ -51,5 +53,6 @@ func (l *LazyClient) Client(ctx context.Context) (*Client, error) {
 		return nil, err
 	}
 	l.client = client
+	l.expiresAt = time.Now().Add(cacheTTL(l.config.CacheTTL))
 	return client, nil
 }

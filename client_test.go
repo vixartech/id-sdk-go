@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ func TestLogin(t *testing.T) {
 	var issuer, nonce, challenge string
 	badSignature := false
 	oversized := false
+	var jwksState atomic.Int32
 	var overrides map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -42,6 +44,14 @@ func TestLogin(t *testing.T) {
 				"code_challenge_methods_supported": []string{"S256"}, "id_token_signing_alg_values_supported": []string{"RS256"},
 			})
 		case "/jwks":
+			if jwksState.Load() == 1 {
+				_, _ = w.Write([]byte(`{"keys":[]}`))
+				return
+			}
+			if jwksState.Load() == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			encode := base64.RawURLEncoding.EncodeToString
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{
 				"kty": "RSA", "kid": "test", "alg": "RS256", "use": "sig", "n": encode(key.N.Bytes()),
@@ -144,6 +154,21 @@ func TestLogin(t *testing.T) {
 	if err != nil || result.IDToken.Subject != "user" {
 		t.Fatalf("valid callback: %v", err)
 	}
+	rotating, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback", CacheTTL: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []int32{1, 2} {
+		jwksState.Store(0)
+		if _, err := rotating.Complete(context.Background(), callback, transaction); err != nil {
+			t.Fatalf("populate signing key cache: %v", err)
+		}
+		jwksState.Store(state)
+		if _, err := rotating.Complete(context.Background(), callback, transaction); err == nil {
+			t.Fatalf("accepted cached key after expiry with JWKS state %d", state)
+		}
+	}
+	jwksState.Store(0)
 	for _, claims := range []map[string]any{
 		{"aud": "other-app"}, {"iss": "https://other.example"}, {"exp": time.Now().Add(-time.Minute).Unix()},
 		{"sub": ""}, {"iat": time.Now().Add(time.Hour).Unix()}, {"azp": "other-app"},

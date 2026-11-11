@@ -78,3 +78,42 @@ func TestLazyClientWaitingForDiscoveryRespectsCancellation(t *testing.T) {
 		t.Fatalf("waiting caller did not respect cancellation: %v", err)
 	}
 }
+
+func TestLazyClientRefreshesExpiredDiscoveryAndFailsClosed(t *testing.T) {
+	var calls atomic.Int32
+	var unavailable atomic.Bool
+	var issuer string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer": issuer, "authorization_endpoint": issuer + "/auth", "token_endpoint": issuer + "/token",
+			"jwks_uri": issuer + "/jwks", "code_challenge_methods_supported": []string{"S256"},
+		})
+	}))
+	defer server.Close()
+	issuer = server.URL
+	client, err := id.NewLazyClient(id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback", CacheTTL: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.Client(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := client.Client(context.Background())
+	if err != nil || first == second || calls.Load() != 2 {
+		t.Fatalf("discovery did not refresh: %v", err)
+	}
+	unavailable.Store(true)
+	if _, err := client.Client(context.Background()); err == nil {
+		t.Fatal("used expired discovery during outage")
+	}
+	unavailable.Store(false)
+	if _, err := client.Client(context.Background()); err != nil {
+		t.Fatalf("discovery did not recover: %v", err)
+	}
+}
