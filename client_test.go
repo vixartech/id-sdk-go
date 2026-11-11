@@ -29,6 +29,7 @@ func TestLogin(t *testing.T) {
 	var issuer, nonce, challenge string
 	badSignature := false
 	oversized := false
+	var overrides map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -67,7 +68,11 @@ func TestLogin(t *testing.T) {
 				return
 			}
 			now := time.Now().Unix()
-			raw := signedToken(t, key, map[string]any{"iss": issuer, "sub": "user", "aud": "app", "iat": now, "exp": now + 300, "nonce": nonce}, badSignature)
+			claims := map[string]any{"iss": issuer, "sub": "user", "aud": "app", "iat": now, "exp": now + 300, "nonce": nonce}
+			for key, value := range overrides {
+				claims[key] = value
+			}
+			raw := signedToken(t, key, claims, badSignature)
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access", "token_type": "Bearer", "expires_in": 300, "id_token": raw})
 		case "/introspect":
 			clientID, secret, ok := r.BasicAuth()
@@ -129,6 +134,15 @@ func TestLogin(t *testing.T) {
 	if err != nil || result.IDToken.Subject != "user" {
 		t.Fatalf("valid callback: %v", err)
 	}
+	for _, claims := range []map[string]any{
+		{"aud": "other-app"}, {"iss": "https://other.example"}, {"exp": time.Now().Add(-time.Minute).Unix()},
+	} {
+		overrides = claims
+		if _, err := client.Complete(context.Background(), callback, transaction); err == nil {
+			t.Fatal("accepted invalid identity token claims")
+		}
+	}
+	overrides = nil
 	badSignature = true
 	if _, err := client.Complete(context.Background(), callback, transaction); err == nil {
 		t.Fatal("accepted incorrect signature")
