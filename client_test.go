@@ -1,0 +1,187 @@
+package id_test
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	id "github.com/vixartech/id-sdk-go"
+)
+
+func TestLogin(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issuer, nonce, challenge string
+	badSignature := false
+	oversized := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
+				"jwks_uri": issuer + "/jwks", "response_types_supported": []string{"code"},
+				"introspection_endpoint": issuer + "/introspect", "revocation_endpoint": issuer + "/revoke",
+				"userinfo_endpoint":                issuer + "/userinfo",
+				"code_challenge_methods_supported": []string{"S256"}, "id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+		case "/jwks":
+			encode := base64.RawURLEncoding.EncodeToString
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{
+				"kty": "RSA", "kid": "test", "alg": "RS256", "use": "sig", "n": encode(key.N.Bytes()),
+				"e": encode(big.NewInt(int64(key.E)).Bytes()),
+			}}})
+		case "/token":
+			_ = r.ParseForm()
+			if oversized {
+				_, _ = w.Write([]byte(strings.Repeat("x", 65537)))
+				return
+			}
+			if r.Form.Get("grant_type") == "refresh_token" {
+				if r.Form.Get("refresh_token") != "old" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "renewed", "token_type": "Bearer", "refresh_token": "new", "expires_in": 300})
+				return
+			}
+			digest := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			if base64.RawURLEncoding.EncodeToString(digest[:]) != challenge {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+			now := time.Now().Unix()
+			raw := signedToken(t, key, map[string]any{"iss": issuer, "sub": "user", "aud": "app", "iat": now, "exp": now + 300, "nonce": nonce}, badSignature)
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "access", "token_type": "Bearer", "expires_in": 300, "id_token": raw})
+		case "/introspect":
+			clientID, secret, ok := r.BasicAuth()
+			if !ok || clientID != "app" || secret != "secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = r.ParseForm()
+			_ = json.NewEncoder(w).Encode(map[string]any{"active": r.Form.Get("token") == "access", "sub": "user", "client_id": "app", "aud": "api"})
+		case "/revoke":
+			_, _ = w.Write([]byte(`{}`))
+		case "/userinfo":
+			if r.Header.Get("Authorization") != "Bearer access" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sub": "user", "preferred_username": "reader"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	issuer = server.URL
+	client, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	location, transaction, err := client.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorize, err := url.Parse(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, challenge = authorize.Query().Get("nonce"), authorize.Query().Get("code_challenge")
+	if authorize.Query().Get("code_challenge_method") != "S256" || nonce != transaction.Nonce {
+		t.Fatal("incorrect authorization request")
+	}
+	callback, _ := url.Parse(fmt.Sprintf("%s/callback?code=code&state=%s", issuer, transaction.State))
+	wrong := transaction
+	wrong.State = strings.Repeat("x", 43)
+	if _, err := client.Complete(context.Background(), callback, wrong); !errors.Is(err, id.ErrInvalid) {
+		t.Fatal("accepted incorrect state")
+	}
+	wrong = transaction
+	wrong.Nonce = strings.Repeat("x", 43)
+	if _, err := client.Complete(context.Background(), callback, wrong); err == nil {
+		t.Fatal("accepted incorrect nonce")
+	}
+	wrong = transaction
+	wrong.CodeVerifier = strings.Repeat("x", 43)
+	_, err = client.Complete(context.Background(), callback, wrong)
+	var tokenStatus id.StatusError
+	if !errors.As(err, &tokenStatus) || tokenStatus.StatusCode != http.StatusBadRequest {
+		t.Fatalf("incorrect PKCE verifier status: %v", err)
+	}
+	result, err := client.Complete(context.Background(), callback, transaction)
+	if err != nil || result.IDToken.Subject != "user" {
+		t.Fatalf("valid callback: %v", err)
+	}
+	badSignature = true
+	if _, err := client.Complete(context.Background(), callback, transaction); err == nil {
+		t.Fatal("accepted incorrect signature")
+	}
+	badSignature = false
+	oversized = true
+	if _, err := client.Complete(context.Background(), callback, transaction); !errors.Is(err, id.ErrUnavailable) {
+		t.Fatalf("oversized token response: %v", err)
+	}
+	oversized = false
+	confidential, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", ClientSecret: "secret", RedirectURI: issuer + "/callback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := confidential.Inspect(context.Background(), "access")
+	if err != nil || !info.Active || info.ClientID != "app" || len(info.Audience) != 1 || info.Audience[0] != "api" {
+		t.Fatalf("introspection: %+v %v", info, err)
+	}
+	if err := confidential.Revoke(context.Background(), "access"); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := confidential.UserInfo(context.Background(), "access")
+	if err != nil || profile.Subject != "user" {
+		t.Fatalf("userinfo: %+v %v", profile, err)
+	}
+	_, err = confidential.UserInfo(context.Background(), "invalid")
+	var status id.StatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("userinfo invalid token status: %v", err)
+	}
+	refreshed, err := confidential.Refresh(context.Background(), "old")
+	if err != nil || refreshed.AccessToken != "renewed" || refreshed.RefreshToken != "new" {
+		t.Fatalf("refresh: %+v %v", refreshed, err)
+	}
+}
+
+func signedToken(t *testing.T, key *rsa.PrivateKey, claims map[string]any, corrupt bool) string {
+	t.Helper()
+	encode := func(value any) string {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	value := encode(map[string]string{"alg": "RS256", "kid": "test"}) + "." + encode(claims)
+	hash := sha256.Sum256([]byte(value))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if corrupt {
+		signature[0] ^= 1
+	}
+	return value + "." + base64.RawURLEncoding.EncodeToString(signature)
+}

@@ -1,0 +1,56 @@
+# Vixar ID Go SDK (work in progress)
+
+An independent OpenID Connect client for public and confidential applications.
+This package is not released. It uses `go-oidc` for ID-token verification and
+`golang.org/x/oauth2` for OAuth and PKCE; it does not import private Vixar code.
+The module targets Go 1.25 and newer; use a currently supported, patched Go
+toolchain when building production services.
+
+```go
+client, err := id.New(ctx, id.Config{
+    Issuer: "https://YOUR-ISSUER",
+    ClientID: "YOUR-CLIENT-ID",
+    ClientSecret: "YOUR-SERVER-SECRET", // omit for a public client
+    RedirectURI: "https://YOUR-APP/auth/callback",
+})
+if err != nil { /* handle error */ }
+
+location, transaction, err := client.Start()
+if err != nil { /* handle error */ }
+// Store transaction securely and bind it to this browser, with a short expiry.
+// Redirect the browser to location.
+```
+
+On the callback, securely retrieve and consume the saved transaction exactly
+once, then call `client.Complete(ctx, request.URL, transaction)`. Supply an
+absolute callback URL reconstructed from trusted configuration rather than
+untrusted forwarded headers. The result contains the verified ID token and
+the OAuth token. Create an application session and protect tokens as secrets.
+
+For a service whose public endpoints must start while ID is unavailable,
+`NewLazyClient(config)` validates configuration without network access. Call
+its `Client(ctx)` when authentication is needed; failed discovery is retried
+on a later call. Configure bounded HTTP timeouts and cancellation.
+
+The preview also exposes token introspection, UserInfo, refresh and revocation. The
+resource server must enforce its own client, audience, scope, expiry and access
+policy after introspection. These methods have not yet been validated against
+the deployed service.
+
+`StatusError` exposes HTTP status codes from provider responses without exposing
+response bodies. `ErrUnavailable` identifies transport failures or invalid
+provider responses; request cancellation remains available through `errors.Is`.
+Applications must map these errors to their own access and availability policy.
+
+Refreshes for one token must be serialized; persist a rotated refresh token
+atomically. A refresh response's ID token is not verified by `Refresh` and must
+not be used to establish identity.
+
+This preview does not provide browser/session storage, global logout,
+Vixar-specific central sessions or HTTP middleware. Do not use an ID token as
+an API bearer token.
+
+The default tests use an isolated test issuer. To check only live discovery and
+local authorization URL generation, opt in with
+`VIXAR_ID_LIVE_DISCOVERY=https://id.vixar.cc go test -run TestLiveDiscovery`.
+This does not authenticate a user or exercise a token exchange.
