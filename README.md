@@ -10,7 +10,7 @@ toolchain when building production services.
 Install the preview:
 
 ```sh
-go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.3
+go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.4
 ```
 
 Configure the client and start a login:
@@ -60,7 +60,8 @@ performs this check using the trusted `Identity` saved after the original
 login. Reject a mismatch; never use a profile returned for another subject.
 `UserInfoVerified` is available from `v0.1.0-alpha.3`. This version also checks
 issuer and audience on signed UserInfo responses; alpha.1 and alpha.2 callers
-must check those claims themselves before using a signed response.
+must check those claims themselves before using a signed response. From
+alpha.4, `CacheTTL` also bounds signing-key caching for signed UserInfo.
 
 `StatusError` exposes HTTP status codes from provider responses without exposing
 response bodies. `ErrUnavailable` identifies transport failures or invalid

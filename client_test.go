@@ -302,6 +302,20 @@ func TestLogin(t *testing.T) {
 	if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); err != nil {
 		t.Fatalf("valid signed userinfo: %v", err)
 	}
+	signedRotation, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback", CacheTTL: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := signedRotation.UserInfoVerified(context.Background(), "access", restored); err != nil {
+		t.Fatalf("populate signed userinfo key cache: %v", err)
+	}
+	for _, state := range []int32{1, 2} {
+		jwksState.Store(state)
+		if _, err := signedRotation.UserInfoVerified(context.Background(), "access", restored); err == nil {
+			t.Fatalf("accepted signed userinfo cached key after expiry with JWKS state %d", state)
+		}
+	}
+	jwksState.Store(0)
 	for _, claims := range []map[string]any{{"iss": "https://other.example"}, {"aud": "other"}, {"iss": nil}, {"aud": nil}} {
 		userInfoSigned = claims
 		if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); !errors.Is(err, id.ErrInvalid) {

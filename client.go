@@ -2,6 +2,7 @@
 package id
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -72,6 +73,9 @@ type Client struct {
 	introspectionURL string
 	revocationURL    string
 	userinfoURL      string
+	jwksURL          string
+	userinfoKeys     *oidc.RemoteKeySet
+	userinfoKeysEnd  time.Time
 }
 
 // Transaction must be stored securely, bound to the browser and consumed once.
@@ -176,6 +180,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 			RedirectURL: cfg.RedirectURI, Endpoint: endpoint, Scopes: scopes},
 		provider: provider, cacheTTL: cacheTTL(cfg.CacheTTL), http: client,
 		introspectionURL: metadata.IntrospectionURL, revocationURL: metadata.RevocationURL, userinfoURL: metadata.UserInfoURL,
+		jwksURL: metadata.JWKSURI,
 	}, nil
 }
 
@@ -197,6 +202,18 @@ func (c *Client) currentVerifier() *oidc.IDTokenVerifier {
 		c.verifierExpires = now.Add(c.cacheTTL)
 	}
 	return c.verifier
+}
+
+func (c *Client) currentUserInfoKeys() *oidc.RemoteKeySet {
+	c.verifierMu.Lock()
+	defer c.verifierMu.Unlock()
+	now := time.Now()
+	if c.userinfoKeys == nil || !now.Before(c.userinfoKeysEnd) {
+		ctx := oidc.ClientContext(context.Background(), c.http)
+		c.userinfoKeys = oidc.NewRemoteKeySet(ctx, c.jwksURL)
+		c.userinfoKeysEnd = now.Add(c.cacheTTL)
+	}
+	return c.userinfoKeys
 }
 
 // Introspection is the provider's response. The caller must enforce its own
@@ -371,6 +388,9 @@ func (c *Client) UserInfo(ctx context.Context, token string) (*oidc.UserInfo, er
 		return nil, errInvalid
 	}
 	if transport.signed.Load() {
+		if _, err := c.currentUserInfoKeys().VerifySignature(ctx, transport.signedBody); err != nil {
+			return nil, errInvalid
+		}
 		var claims struct {
 			Issuer   string   `json:"iss"`
 			Audience Audience `json:"aud"`
@@ -399,10 +419,11 @@ func (c *Client) UserInfoVerified(ctx context.Context, token string, original Id
 }
 
 type userinfoTransport struct {
-	base     http.RoundTripper
-	endpoint string
-	status   atomic.Int32
-	signed   atomic.Bool
+	base       http.RoundTripper
+	endpoint   string
+	status     atomic.Int32
+	signed     atomic.Bool
+	signedBody string
 }
 
 type tokenLimitTransport struct {
@@ -426,6 +447,18 @@ func (transport *userinfoTransport) RoundTrip(request *http.Request) (*http.Resp
 		mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 		transport.signed.Store(mediaType == "application/jwt")
 		response.Body = http.MaxBytesReader(nil, response.Body, 65536)
+		if transport.signed.Load() {
+			body, readErr := io.ReadAll(response.Body)
+			closeErr := response.Body.Close()
+			if readErr != nil {
+				return nil, readErr
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+			transport.signedBody = string(body)
+			response.Body = io.NopCloser(bytes.NewReader(body))
+		}
 	}
 	return response, err
 }
