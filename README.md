@@ -63,6 +63,17 @@ Refreshes for one token must be serialized; persist a rotated refresh token
 atomically. A refresh response's ID token is not verified by `Refresh` and must
 not be used to establish identity.
 
+The unreleased `RefreshVerified` method verifies any ID token returned during
+refresh against the original authentication. After a successful `Complete`,
+call `result.Identity()` and store the resulting value in trusted server-side
+session storage with the refresh token. Pass that same original identity to
+`RefreshVerified(ctx, refreshToken, identity)` for every refresh, even across
+process restarts. Never accept the identity from a browser or an unverified
+token. The returned `Result.IDToken` is nil if the provider omits an ID token.
+If refresh fails, end the session and require login: the provider may already
+have rotated the refresh token even if the response could not be validated.
+This API is not included in the published `v0.1.0-alpha.1`.
+
 This preview does not provide browser/session storage, global logout,
 Vixar-specific central sessions or HTTP middleware. Do not use an ID token as
 an API bearer token.
