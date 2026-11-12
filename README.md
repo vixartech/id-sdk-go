@@ -10,7 +10,7 @@ toolchain when building production services.
 Install the preview:
 
 ```sh
-go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.2
+go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.3
 ```
 
 Configure the client and start a login:
@@ -53,6 +53,14 @@ The preview also exposes token introspection, UserInfo, refresh and revocation. 
 resource server must enforce its own client, audience, scope, expiry and access
 policy after introspection. These methods have not yet been validated against
 the deployed service.
+
+Before using a `UserInfo` response, compare its subject with the subject from
+the original verified ID token. `UserInfoVerified(ctx, accessToken, identity)`
+performs this check using the trusted `Identity` saved after the original
+login. Reject a mismatch; never use a profile returned for another subject.
+`UserInfoVerified` is available from `v0.1.0-alpha.3`. This version also checks
+issuer and audience on signed UserInfo responses; alpha.1 and alpha.2 callers
+must check those claims themselves before using a signed response.
 
 `StatusError` exposes HTTP status codes from provider responses without exposing
 response bodies. `ErrUnavailable` identifies transport failures or invalid
