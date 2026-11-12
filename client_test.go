@@ -187,7 +187,8 @@ func TestLogin(t *testing.T) {
 	}
 	for _, claims := range []map[string]any{
 		{"sub": "other"}, {"iss": "https://other.example"}, {"aud": []string{"app", "other"}},
-		{"nonce": "other"}, {"azp": "app"}, {"auth_time": time.Now().Unix()},
+		{"nonce": "other"}, {"nonce": ""}, {"nonce": nil}, {"azp": "app"}, {"azp": ""}, {"azp": nil},
+		{"auth_time": time.Now().Unix()}, {"auth_time": nil},
 		{"iat": time.Now().Add(time.Hour).Unix()}, {"exp": time.Now().Add(-time.Minute).Unix()}, {"at_hash": "wrong"},
 	} {
 		refreshClaims = claims

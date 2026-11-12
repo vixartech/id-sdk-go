@@ -296,16 +296,32 @@ func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, origi
 	idToken, err := c.currentVerifier().Verify(oidc.ClientContext(ctx, c.http), raw)
 	if err != nil || idToken.Issuer != original.Issuer || idToken.Subject != original.Subject ||
 		idToken.IssuedAt.IsZero() || idToken.IssuedAt.After(time.Now()) ||
-		(idToken.Nonce != "" && idToken.Nonce != original.Nonce) || !sameAudience(idToken.Audience, original.Audience) {
+		!sameAudience(idToken.Audience, original.Audience) {
 		return Result{}, errInvalid
 	}
 	var claims struct {
-		AuthorizedParty string `json:"azp"`
-		AuthTime        *int64 `json:"auth_time"`
+		AuthorizedParty json.RawMessage `json:"azp"`
+		AuthTime        json.RawMessage `json:"auth_time"`
+		Nonce           json.RawMessage `json:"nonce"`
 	}
-	if err := idToken.Claims(&claims); err != nil || claims.AuthorizedParty != original.AuthorizedParty ||
-		(claims.AuthTime != nil && (original.AuthTime == nil || *claims.AuthTime != *original.AuthTime)) {
+	if err := idToken.Claims(&claims); err != nil {
 		return Result{}, errInvalid
+	}
+	var azp, nonce string
+	if len(claims.AuthorizedParty) > 0 && (string(claims.AuthorizedParty) == "null" || json.Unmarshal(claims.AuthorizedParty, &azp) != nil || azp == "") {
+		return Result{}, errInvalid
+	}
+	if azp != original.AuthorizedParty {
+		return Result{}, errInvalid
+	}
+	if len(claims.Nonce) > 0 && (string(claims.Nonce) == "null" || json.Unmarshal(claims.Nonce, &nonce) != nil || nonce != original.Nonce || nonce == "") {
+		return Result{}, errInvalid
+	}
+	if len(claims.AuthTime) > 0 {
+		var authTime int64
+		if string(claims.AuthTime) == "null" || json.Unmarshal(claims.AuthTime, &authTime) != nil || original.AuthTime == nil || authTime != *original.AuthTime {
+			return Result{}, errInvalid
+		}
 	}
 	if idToken.AccessTokenHash != "" && idToken.VerifyAccessToken(token.AccessToken) != nil {
 		return Result{}, errInvalid
