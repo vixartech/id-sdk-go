@@ -17,7 +17,7 @@ type LazyClient struct {
 
 // NewLazyClient validates configuration without contacting the issuer.
 func NewLazyClient(cfg Config) (*LazyClient, error) {
-	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
+	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validRedirectURL(cfg.RedirectURI) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
 		return nil, ErrInvalid
 	}
 	cfg.Scopes = slices.Clone(cfg.Scopes)

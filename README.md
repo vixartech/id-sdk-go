@@ -10,7 +10,7 @@ toolchain when building production services.
 Install the preview:
 
 ```sh
-go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.4
+go get github.com/vixartech/id-sdk-go@v0.1.0-alpha.5
 ```
 
 Configure the client and start a login:
@@ -35,6 +35,11 @@ once, then call `client.Complete(ctx, request.URL, transaction)`. Supply an
 absolute callback URL reconstructed from trusted configuration rather than
 untrusted forwarded headers. The result contains the verified ID token and
 the OAuth token. Create an application session and protect tokens as secrets.
+
+Authorization endpoint query parameters are retained. A registered callback
+URL may also contain fixed query parameters; those values must be present and
+unchanged in the callback. OAuth response parameter names cannot be used as
+fixed callback parameters.
 
 For a service whose public endpoints must start while ID is unavailable,
 `NewLazyClient(config)` validates configuration without network access. Call
