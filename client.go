@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,6 +61,7 @@ type Config struct {
 
 // Client exchanges authorization codes and verifies ID tokens.
 type Client struct {
+	issuer           string
 	config           oauth2.Config
 	provider         *oidc.Provider
 	verifier         *oidc.IDTokenVerifier
@@ -169,6 +171,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 	return &Client{
+		issuer: cfg.Issuer,
 		config: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
 			RedirectURL: cfg.RedirectURI, Endpoint: endpoint, Scopes: scopes},
 		provider: provider, cacheTTL: cacheTTL(cfg.CacheTTL), http: client,
@@ -278,7 +281,7 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (*oauth2.Toke
 // Serialize refreshes and atomically replace rotated tokens. On any error, end
 // the application session: the provider may already have rotated the token.
 func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, original Identity) (Result, error) {
-	if original.Issuer == "" || original.Subject == "" || len(original.Audience) == 0 {
+	if !c.validOriginalIdentity(original) {
 		return Result{}, errInvalid
 	}
 	token, err := c.Refresh(ctx, refreshToken)
@@ -329,6 +332,12 @@ func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, origi
 	return Result{Token: token, IDToken: idToken}, nil
 }
 
+func (c *Client) validOriginalIdentity(original Identity) bool {
+	return original.Issuer == c.issuer && original.Subject != "" && contains(original.Audience, c.config.ClientID) &&
+		(original.AuthorizedParty == "" || original.AuthorizedParty == c.config.ClientID) &&
+		(len(original.Audience) == 1 || original.AuthorizedParty == c.config.ClientID)
+}
+
 func sameAudience(a, b []string) bool {
 	a, b = slices.Clone(a), slices.Clone(b)
 	slices.Sort(a)
@@ -336,7 +345,9 @@ func sameAudience(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-// UserInfo obtains the current profile associated with an access token.
+// UserInfo obtains the current profile associated with an access token. Before
+// using its claims, callers must compare Subject with the subject established
+// by the verified login. Prefer UserInfoVerified when that identity is available.
 func (c *Client) UserInfo(ctx context.Context, token string) (*oidc.UserInfo, error) {
 	if token == "" || c.userinfoURL == "" {
 		return nil, errInvalid
@@ -356,6 +367,34 @@ func (c *Client) UserInfo(ctx context.Context, token string) (*oidc.UserInfo, er
 		}
 		return nil, providerError(ctx, err)
 	}
+	if info.Subject == "" {
+		return nil, errInvalid
+	}
+	if transport.signed.Load() {
+		var claims struct {
+			Issuer   string   `json:"iss"`
+			Audience Audience `json:"aud"`
+		}
+		if err := info.Claims(&claims); err != nil || claims.Issuer != c.issuer || !contains(claims.Audience, c.config.ClientID) {
+			return nil, errInvalid
+		}
+	}
+	return info, nil
+}
+
+// UserInfoVerified returns profile claims only if their subject matches the
+// original verified identity stored in trusted server-side session storage.
+func (c *Client) UserInfoVerified(ctx context.Context, token string, original Identity) (*oidc.UserInfo, error) {
+	if !c.validOriginalIdentity(original) {
+		return nil, errInvalid
+	}
+	info, err := c.UserInfo(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if info.Subject != original.Subject {
+		return nil, errInvalid
+	}
 	return info, nil
 }
 
@@ -363,6 +402,7 @@ type userinfoTransport struct {
 	base     http.RoundTripper
 	endpoint string
 	status   atomic.Int32
+	signed   atomic.Bool
 }
 
 type tokenLimitTransport struct {
@@ -383,6 +423,8 @@ func (transport *userinfoTransport) RoundTrip(request *http.Request) (*http.Resp
 	response, err := transport.base.RoundTrip(request)
 	if err == nil && request.URL.String() == transport.endpoint {
 		transport.status.Store(int32(response.StatusCode))
+		mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		transport.signed.Store(mediaType == "application/jwt")
 		response.Body = http.MaxBytesReader(nil, response.Body, 65536)
 	}
 	return response, err

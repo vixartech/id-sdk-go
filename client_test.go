@@ -28,6 +28,8 @@ func TestLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var issuer, nonce, challenge string
+	userInfoSubject := "user"
+	var userInfoSigned map[string]any
 	badSignature := false
 	oversized := false
 	var jwksState atomic.Int32
@@ -109,7 +111,16 @@ func TestLogin(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"sub": "user", "preferred_username": "reader"})
+			if userInfoSigned != nil {
+				claims := map[string]any{"sub": userInfoSubject, "iss": issuer, "aud": "app"}
+				for k, v := range userInfoSigned {
+					claims[k] = v
+				}
+				w.Header().Set("Content-Type", "application/jwt")
+				_, _ = w.Write([]byte(signedToken(t, key, claims, badSignature)))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sub": userInfoSubject, "preferred_username": "reader"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -273,6 +284,44 @@ func TestLogin(t *testing.T) {
 	profile, err := confidential.UserInfo(context.Background(), "access")
 	if err != nil || profile.Subject != "user" {
 		t.Fatalf("userinfo: %+v %v", profile, err)
+	}
+	profile, err = confidential.UserInfoVerified(context.Background(), "access", restored)
+	if err != nil || profile.Subject != "user" {
+		t.Fatalf("verified userinfo: %+v %v", profile, err)
+	}
+	userInfoSubject = "other"
+	if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted userinfo for another subject: %v", err)
+	}
+	userInfoSubject = ""
+	if _, err := confidential.UserInfo(context.Background(), "access"); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted userinfo without subject: %v", err)
+	}
+	userInfoSubject = "user"
+	userInfoSigned = map[string]any{}
+	if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); err != nil {
+		t.Fatalf("valid signed userinfo: %v", err)
+	}
+	for _, claims := range []map[string]any{{"iss": "https://other.example"}, {"aud": "other"}, {"iss": nil}, {"aud": nil}} {
+		userInfoSigned = claims
+		if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); !errors.Is(err, id.ErrInvalid) {
+			t.Fatalf("accepted signed userinfo claims %v: %v", claims, err)
+		}
+	}
+	userInfoSigned = map[string]any{}
+	badSignature = true
+	if _, err := confidential.UserInfoVerified(context.Background(), "access", restored); err == nil {
+		t.Fatal("accepted signed userinfo with invalid signature")
+	}
+	badSignature = false
+	userInfoSigned = nil
+	wrongIdentity := restored
+	wrongIdentity.Issuer = "https://other.example"
+	if _, err := confidential.UserInfoVerified(context.Background(), "access", wrongIdentity); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted identity from another issuer: %v", err)
+	}
+	if _, err := confidential.RefreshVerified(context.Background(), "old", wrongIdentity); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted refresh identity from another issuer: %v", err)
 	}
 	_, err = confidential.UserInfo(context.Background(), "invalid")
 	var status id.StatusError
