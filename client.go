@@ -122,7 +122,7 @@ func (r Result) Identity() (Identity, error) {
 
 // New discovers the configured trusted issuer.
 func New(ctx context.Context, cfg Config) (*Client, error) {
-	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validURL(cfg.RedirectURI, false) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
+	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validRedirectURL(cfg.RedirectURI) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
 		return nil, errInvalid
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
@@ -146,7 +146,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, fmt.Errorf("parse issuer metadata: %w", err)
 	}
 	endpoint := provider.Endpoint()
-	if !validURL(endpoint.AuthURL, true) || !validURL(endpoint.TokenURL, true) ||
+	if !validAuthorizationURL(endpoint.AuthURL) || !validURL(endpoint.TokenURL, true) ||
 		!validURL(metadata.JWKSURI, true) || !contains(metadata.CodeChallengeMethods, "S256") {
 		return nil, errInvalid
 	}
@@ -523,12 +523,12 @@ func (c *Client) Complete(ctx context.Context, callback *url.URL, transaction Tr
 		return Result{}, errInvalid
 	}
 	expected, _ := url.Parse(c.config.RedirectURL)
-	if callback.Scheme != expected.Scheme || callback.Host != expected.Host || callback.Path != expected.Path ||
+	if callback.Scheme != expected.Scheme || callback.Host != expected.Host || callback.EscapedPath() != expected.EscapedPath() ||
 		callback.Fragment != "" || callback.User != nil {
 		return Result{}, errInvalid
 	}
 	query, err := url.ParseQuery(callback.RawQuery)
-	if err != nil || len(query["state"]) != 1 || len(query["code"]) != 1 || len(query["error"]) != 0 ||
+	if err != nil || !retainsQuery(query, expected.Query()) || len(query["state"]) != 1 || len(query["code"]) != 1 || len(query["error"]) != 0 ||
 		query.Get("code") == "" || subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(transaction.State)) != 1 {
 		return Result{}, errInvalid
 	}
@@ -623,4 +623,38 @@ func validURL(raw string, allowQuery bool) bool {
 	host := u.Hostname()
 	ip := net.ParseIP(host)
 	return u.Scheme == "http" && (host == "localhost" || (ip != nil && ip.IsLoopback()))
+}
+
+func validRedirectURL(raw string) bool {
+	return validURL(raw, true) && !queryConflicts(raw, []string{"code", "state", "error", "error_description", "error_uri", "iss", "session_state"})
+}
+
+func validAuthorizationURL(raw string) bool {
+	return validURL(raw, true) && !queryConflicts(raw, []string{"client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method"})
+}
+
+func queryConflicts(raw string, reserved []string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return true
+	}
+	for _, key := range reserved {
+		if _, ok := query[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func retainsQuery(actual, expected url.Values) bool {
+	for key, values := range expected {
+		if !slices.Equal(actual[key], values) {
+			return false
+		}
+	}
+	return true
 }

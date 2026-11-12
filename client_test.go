@@ -28,6 +28,7 @@ func TestLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var issuer, nonce, challenge string
+	var authorizationQuery string
 	userInfoSubject := "user"
 	var userInfoSigned map[string]any
 	badSignature := false
@@ -40,7 +41,7 @@ func TestLogin(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
+				"issuer": issuer, "authorization_endpoint": issuer + "/authorize" + authorizationQuery, "token_endpoint": issuer + "/token",
 				"jwks_uri": issuer + "/jwks", "response_types_supported": []string{"code"},
 				"introspection_endpoint": issuer + "/introspect", "revocation_endpoint": issuer + "/revoke",
 				"userinfo_endpoint":                issuer + "/userinfo",
@@ -175,6 +176,43 @@ func TestLogin(t *testing.T) {
 	if err != nil || result.IDToken.Subject != "user" {
 		t.Fatalf("valid callback: %v", err)
 	}
+	authorizationQuery = "?tenant=blue&hint=a%2Bb"
+	redirectURI := issuer + "/callback?route=reader&tag=a%2Bb"
+	queryClient, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: redirectURI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queryURL, err := queryClient.AuthorizationURL(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queryAuth, err := url.Parse(queryURL)
+	if err != nil || queryAuth.Query().Get("tenant") != "blue" || queryAuth.Query().Get("hint") != "a+b" || queryAuth.Query().Get("redirect_uri") != redirectURI {
+		t.Fatalf("authorization endpoint query not preserved: %v", err)
+	}
+	response := "code=code&state=" + transaction.State
+	for _, raw := range []string{
+		issuer + "/callback?route=other&tag=a%2Bb&" + response,
+		issuer + "/callback?route=reader&" + response,
+		redirectURI + "&route=other&" + response,
+	} {
+		candidate, _ := url.Parse(raw)
+		if _, err := queryClient.Complete(context.Background(), candidate, transaction); !errors.Is(err, id.ErrInvalid) {
+			t.Fatalf("accepted altered callback query: %v", err)
+		}
+	}
+	queryCallback, _ := url.Parse(redirectURI + "&" + response)
+	if _, err := queryClient.Complete(context.Background(), queryCallback, transaction); err != nil {
+		t.Fatalf("valid callback query: %v", err)
+	}
+	authorizationQuery = "?state=unexpected"
+	if _, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: redirectURI}); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted conflicting authorization query: %v", err)
+	}
+	if _, err := id.NewLazyClient(id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback?code=reserved"}); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted reserved callback query: %v", err)
+	}
+	authorizationQuery = ""
 	identity, err := result.Identity()
 	if err != nil {
 		t.Fatal(err)
