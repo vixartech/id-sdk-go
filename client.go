@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +83,35 @@ type Transaction struct {
 type Result struct {
 	Token   *oauth2.Token
 	IDToken *oidc.IDToken
+}
+
+// Identity is the identity established by the original authentication. Store it
+// in trusted server-side session storage alongside the refresh token. It must
+// never be populated from untrusted input or an unverified ID token.
+type Identity struct {
+	Issuer          string   `json:"issuer"`
+	Subject         string   `json:"subject"`
+	Audience        []string `json:"audience"`
+	AuthorizedParty string   `json:"authorized_party,omitempty"`
+	Nonce           string   `json:"nonce,omitempty"`
+	AuthTime        *int64   `json:"auth_time,omitempty"`
+}
+
+// Identity extracts the original identity from a successfully verified login.
+func (r Result) Identity() (Identity, error) {
+	if r.IDToken == nil || r.IDToken.Issuer == "" || r.IDToken.Subject == "" || len(r.IDToken.Audience) == 0 {
+		return Identity{}, errInvalid
+	}
+	var claims struct {
+		AuthorizedParty string `json:"azp"`
+		AuthTime        *int64 `json:"auth_time"`
+	}
+	if err := r.IDToken.Claims(&claims); err != nil {
+		return Identity{}, errInvalid
+	}
+	return Identity{Issuer: r.IDToken.Issuer, Subject: r.IDToken.Subject,
+		Audience: slices.Clone(r.IDToken.Audience), AuthorizedParty: claims.AuthorizedParty,
+		Nonce: r.IDToken.Nonce, AuthTime: claims.AuthTime}, nil
 }
 
 // New discovers the configured trusted issuer.
@@ -241,6 +271,69 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (*oauth2.Toke
 		return nil, ErrUnavailable
 	}
 	return token, nil
+}
+
+// RefreshVerified refreshes a token and verifies any returned ID token against
+// the original authenticated identity. A provider may omit the new ID token.
+// Serialize refreshes and atomically replace rotated tokens. On any error, end
+// the application session: the provider may already have rotated the token.
+func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, original Identity) (Result, error) {
+	if original.Issuer == "" || original.Subject == "" || len(original.Audience) == 0 {
+		return Result{}, errInvalid
+	}
+	token, err := c.Refresh(ctx, refreshToken)
+	if err != nil {
+		return Result{}, err
+	}
+	rawValue := token.Extra("id_token")
+	if rawValue == nil {
+		return Result{Token: token}, nil
+	}
+	raw, ok := rawValue.(string)
+	if !ok || raw == "" {
+		return Result{}, errInvalid
+	}
+	idToken, err := c.currentVerifier().Verify(oidc.ClientContext(ctx, c.http), raw)
+	if err != nil || idToken.Issuer != original.Issuer || idToken.Subject != original.Subject ||
+		idToken.IssuedAt.IsZero() || idToken.IssuedAt.After(time.Now()) ||
+		!sameAudience(idToken.Audience, original.Audience) {
+		return Result{}, errInvalid
+	}
+	var claims struct {
+		AuthorizedParty json.RawMessage `json:"azp"`
+		AuthTime        json.RawMessage `json:"auth_time"`
+		Nonce           json.RawMessage `json:"nonce"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		return Result{}, errInvalid
+	}
+	var azp, nonce string
+	if len(claims.AuthorizedParty) > 0 && (string(claims.AuthorizedParty) == "null" || json.Unmarshal(claims.AuthorizedParty, &azp) != nil || azp == "") {
+		return Result{}, errInvalid
+	}
+	if azp != original.AuthorizedParty {
+		return Result{}, errInvalid
+	}
+	if len(claims.Nonce) > 0 && (string(claims.Nonce) == "null" || json.Unmarshal(claims.Nonce, &nonce) != nil || nonce != original.Nonce || nonce == "") {
+		return Result{}, errInvalid
+	}
+	if len(claims.AuthTime) > 0 {
+		var authTime int64
+		if string(claims.AuthTime) == "null" || json.Unmarshal(claims.AuthTime, &authTime) != nil || original.AuthTime == nil || authTime != *original.AuthTime {
+			return Result{}, errInvalid
+		}
+	}
+	if idToken.AccessTokenHash != "" && idToken.VerifyAccessToken(token.AccessToken) != nil {
+		return Result{}, errInvalid
+	}
+	return Result{Token: token, IDToken: idToken}, nil
+}
+
+func sameAudience(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 // UserInfo obtains the current profile associated with an access token.

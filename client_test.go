@@ -32,6 +32,7 @@ func TestLogin(t *testing.T) {
 	oversized := false
 	var jwksState atomic.Int32
 	var overrides map[string]any
+	var refreshClaims map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -68,7 +69,16 @@ func TestLogin(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "renewed", "token_type": "Bearer", "refresh_token": "new", "expires_in": 300})
+				response := map[string]any{"access_token": "renewed", "token_type": "Bearer", "refresh_token": "new", "expires_in": 300}
+				if refreshClaims != nil {
+					now := time.Now().Unix()
+					claims := map[string]any{"iss": issuer, "sub": "user", "aud": "app", "iat": now, "exp": now + 300}
+					for k, v := range refreshClaims {
+						claims[k] = v
+					}
+					response["id_token"] = signedToken(t, key, claims, badSignature)
+				}
+				_ = json.NewEncoder(w).Encode(response)
 				return
 			}
 			digest := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
@@ -154,6 +164,65 @@ func TestLogin(t *testing.T) {
 	if err != nil || result.IDToken.Subject != "user" {
 		t.Fatalf("valid callback: %v", err)
 	}
+	identity, err := result.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := json.Marshal(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored id.Identity
+	if err := json.Unmarshal(stored, &restored); err != nil {
+		t.Fatal(err)
+	}
+	withoutID, err := client.RefreshVerified(context.Background(), "old", restored)
+	if err != nil || withoutID.IDToken != nil || withoutID.Token.RefreshToken != "new" {
+		t.Fatalf("refresh without ID token: %+v %v", withoutID, err)
+	}
+	refreshClaims = map[string]any{"nonce": nonce}
+	verified, err := client.RefreshVerified(context.Background(), "old", restored)
+	if err != nil || verified.IDToken == nil || verified.IDToken.Subject != "user" {
+		t.Fatalf("verified refresh: %+v %v", verified, err)
+	}
+	for _, claims := range []map[string]any{
+		{"sub": "other"}, {"iss": "https://other.example"}, {"aud": []string{"app", "other"}},
+		{"nonce": "other"}, {"nonce": ""}, {"nonce": nil}, {"azp": "app"}, {"azp": ""}, {"azp": nil},
+		{"auth_time": time.Now().Unix()}, {"auth_time": nil},
+		{"iat": time.Now().Add(time.Hour).Unix()}, {"exp": time.Now().Add(-time.Minute).Unix()}, {"at_hash": "wrong"},
+	} {
+		refreshClaims = claims
+		if _, err := client.RefreshVerified(context.Background(), "old", restored); !errors.Is(err, id.ErrInvalid) {
+			t.Fatalf("accepted invalid refreshed claims %v: %v", claims, err)
+		}
+	}
+	refreshClaims = map[string]any{}
+	badSignature = true
+	if _, err := client.RefreshVerified(context.Background(), "old", restored); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted invalid refreshed signature: %v", err)
+	}
+	badSignature = false
+	refreshClaims = nil
+	when := time.Now().Add(-time.Minute).Unix()
+	overrides = map[string]any{"aud": []string{"app", "other"}, "azp": "app", "auth_time": when}
+	multi, err := client.Complete(context.Background(), callback, transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiIdentity, err := multi.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshClaims = map[string]any{"aud": []string{"other", "app"}, "azp": "app", "auth_time": when}
+	if _, err := client.RefreshVerified(context.Background(), "old", multiIdentity); err != nil {
+		t.Fatalf("valid reordered audience and auth_time: %v", err)
+	}
+	refreshClaims["auth_time"] = when + 1
+	if _, err := client.RefreshVerified(context.Background(), "old", multiIdentity); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("accepted changed auth_time: %v", err)
+	}
+	refreshClaims = nil
+	overrides = nil
 	rotating, err := id.New(context.Background(), id.Config{Issuer: issuer, ClientID: "app", RedirectURI: issuer + "/callback", CacheTTL: time.Nanosecond})
 	if err != nil {
 		t.Fatal(err)
