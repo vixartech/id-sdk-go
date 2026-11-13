@@ -14,7 +14,11 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const defaultCacheTTL = 5 * time.Minute
+const (
+	defaultCacheTTL    = 5 * time.Minute
+	defaultHTTPTimeout = 10 * time.Second
+	defaultTokenLimit  = 64 * 1024
+)
 
 var (
 	// ErrInvalid indicates invalid configuration, a callback or token claims.
@@ -37,8 +41,9 @@ func (e StatusError) Error() string {
 // Config configures a public or confidential OpenID Connect client.
 // A client secret must only be used in a trusted server environment.
 type Config struct {
-	Issuer       string
-	ClientID     string
+	Issuer   string
+	ClientID string
+	//nolint:gosec // The public configuration intentionally accepts a confidential client secret.
 	ClientSecret string
 	RedirectURI  string
 	Scopes       []string
@@ -97,6 +102,7 @@ func (r Result) Identity() (Identity, error) {
 	if r.IDToken == nil || r.IDToken.Issuer == "" || r.IDToken.Subject == "" || len(r.IDToken.Audience) == 0 {
 		return Identity{}, errInvalid
 	}
+
 	var claims struct {
 		AuthorizedParty string `json:"azp"`
 		AuthTime        *int64 `json:"auth_time"`
@@ -104,85 +110,120 @@ func (r Result) Identity() (Identity, error) {
 	if err := r.IDToken.Claims(&claims); err != nil {
 		return Identity{}, errInvalid
 	}
-	return Identity{Issuer: r.IDToken.Issuer, Subject: r.IDToken.Subject,
+
+	return Identity{
+		Issuer: r.IDToken.Issuer, Subject: r.IDToken.Subject,
 		Audience: slices.Clone(r.IDToken.Audience), AuthorizedParty: claims.AuthorizedParty,
-		Nonce: r.IDToken.Nonce, AuthTime: claims.AuthTime}, nil
+		Nonce: r.IDToken.Nonce, AuthTime: claims.AuthTime,
+	}, nil
+}
+
+type issuerMetadata struct {
+	CodeChallengeMethods []string `json:"code_challenge_methods_supported"`
+	JWKSURI              string   `json:"jwks_uri"`
+	IntrospectionURL     string   `json:"introspection_endpoint"`
+	RevocationURL        string   `json:"revocation_endpoint"`
+	UserInfoURL          string   `json:"userinfo_endpoint"`
 }
 
 // New discovers the configured trusted issuer.
 func New(ctx context.Context, cfg Config) (*Client, error) {
-	if cfg.ClientID == "" || !validURL(cfg.Issuer, false) || !validRedirectURL(cfg.RedirectURI) || cfg.MaxTokenResponseBytes < 0 || cfg.CacheTTL < 0 {
+	if !validConfig(cfg) {
 		return nil, errInvalid
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	if cfg.HTTPClient != nil {
-		*client = *cfg.HTTPClient
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	client := prepareHTTPClient(cfg.HTTPClient)
 	ctx = oidc.ClientContext(ctx, client)
+
 	provider, err := oidc.NewProvider(ctx, cfg.Issuer)
 	if err != nil {
 		return nil, providerError(ctx, err)
 	}
-	var metadata struct {
-		CodeChallengeMethods []string `json:"code_challenge_methods_supported"`
-		JWKSURI              string   `json:"jwks_uri"`
-		IntrospectionURL     string   `json:"introspection_endpoint"`
-		RevocationURL        string   `json:"revocation_endpoint"`
-		UserInfoURL          string   `json:"userinfo_endpoint"`
-	}
+
+	var metadata issuerMetadata
 	if err := provider.Claims(&metadata); err != nil {
 		return nil, fmt.Errorf("parse issuer metadata: %w", err)
 	}
+
 	endpoint := provider.Endpoint()
-	if !validAuthorizationURL(endpoint.AuthURL) || !validURL(endpoint.TokenURL, true) ||
-		!validURL(metadata.JWKSURI, true) || !contains(metadata.CodeChallengeMethods, "S256") {
+	if !validIssuerMetadata(metadata, endpoint) {
 		return nil, errInvalid
 	}
-	if (metadata.IntrospectionURL != "" && !validURL(metadata.IntrospectionURL, true)) ||
-		(metadata.RevocationURL != "" && !validURL(metadata.RevocationURL, true)) ||
-		(metadata.UserInfoURL != "" && !validURL(metadata.UserInfoURL, true)) {
-		return nil, errInvalid
+
+	configureTokenTransport(client, endpoint.TokenURL, cfg.MaxTokenResponseBytes)
+
+	return &Client{
+		issuer: cfg.Issuer, config: oauthConfig(cfg, endpoint),
+		provider: provider, cacheTTL: cacheTTL(cfg.CacheTTL), http: client,
+		introspectionURL: metadata.IntrospectionURL, revocationURL: metadata.RevocationURL,
+		userinfoURL: metadata.UserInfoURL, jwksURL: metadata.JWKSURI,
+	}, nil
+}
+
+func prepareHTTPClient(configured *http.Client) *http.Client {
+	client := &http.Client{Timeout: defaultHTTPTimeout}
+	if configured != nil {
+		*client = *configured
 	}
-	limit := cfg.MaxTokenResponseBytes
+
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	return client
+}
+
+func validIssuerMetadata(metadata issuerMetadata, endpoint oauth2.Endpoint) bool {
+	return validAuthorizationURL(endpoint.AuthURL) && validURL(endpoint.TokenURL, true) &&
+		validURL(metadata.JWKSURI, true) && contains(metadata.CodeChallengeMethods, "S256") &&
+		validOptionalEndpoint(metadata.IntrospectionURL) && validOptionalEndpoint(metadata.RevocationURL) &&
+		validOptionalEndpoint(metadata.UserInfoURL)
+}
+
+func validOptionalEndpoint(endpoint string) bool { return endpoint == "" || validURL(endpoint, true) }
+
+func configureTokenTransport(client *http.Client, endpoint string, limit int64) {
 	if limit == 0 {
-		limit = 65536
+		limit = defaultTokenLimit
 	}
+
 	base := client.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	client.Transport = tokenLimitTransport{base: base, endpoint: endpoint.TokenURL, limit: limit}
+
+	client.Transport = tokenLimitTransport{base: base, endpoint: endpoint, limit: limit}
+}
+
+func oauthConfig(cfg Config, endpoint oauth2.Endpoint) oauth2.Config {
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader
 	if cfg.ClientSecret == "" {
 		endpoint.AuthStyle = oauth2.AuthStyleInParams
 	}
+
 	scopes := []string{oidc.ScopeOpenID}
 	for _, scope := range cfg.Scopes {
 		if !contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
 	}
-	return &Client{
-		issuer: cfg.Issuer,
-		config: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
-			RedirectURL: cfg.RedirectURI, Endpoint: endpoint, Scopes: scopes},
-		provider: provider, cacheTTL: cacheTTL(cfg.CacheTTL), http: client,
-		introspectionURL: metadata.IntrospectionURL, revocationURL: metadata.RevocationURL, userinfoURL: metadata.UserInfoURL,
-		jwksURL: metadata.JWKSURI,
-	}, nil
+
+	return oauth2.Config{
+		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret,
+		RedirectURL: cfg.RedirectURI, Endpoint: endpoint, Scopes: scopes,
+	}
 }
 
 func cacheTTL(ttl time.Duration) time.Duration {
 	if ttl == 0 {
 		return defaultCacheTTL
 	}
+
 	return ttl
 }
 
 func (c *Client) currentVerifier() *oidc.IDTokenVerifier {
 	c.verifierMu.Lock()
 	defer c.verifierMu.Unlock()
+
 	now := time.Now()
 	if c.verifier == nil || !now.Before(c.verifierExpires) {
 		// The key set retains this context; do not retain an individual request's values.
@@ -190,17 +231,20 @@ func (c *Client) currentVerifier() *oidc.IDTokenVerifier {
 		c.verifier = c.provider.VerifierContext(ctx, &oidc.Config{ClientID: c.config.ClientID})
 		c.verifierExpires = now.Add(c.cacheTTL)
 	}
+
 	return c.verifier
 }
 
 func (c *Client) currentUserInfoKeys() *oidc.RemoteKeySet {
 	c.verifierMu.Lock()
 	defer c.verifierMu.Unlock()
+
 	now := time.Now()
 	if c.userinfoKeys == nil || !now.Before(c.userinfoKeysEnd) {
 		ctx := oidc.ClientContext(context.Background(), c.http)
 		c.userinfoKeys = oidc.NewRemoteKeySet(ctx, c.jwksURL)
 		c.userinfoKeysEnd = now.Add(c.cacheTTL)
 	}
+
 	return c.userinfoKeys
 }
