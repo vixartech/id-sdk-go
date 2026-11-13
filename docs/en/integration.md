@@ -68,8 +68,7 @@ finish using the client and keys they already acquired.
 
 The preview also exposes token introspection, UserInfo, refresh and revocation. The
 resource server must enforce its own client, audience, scope, expiry and access
-policy after introspection. These methods have not yet been validated against
-the deployed service.
+policy after introspection. UserInfo, introspection and revocation were exercised against an isolated Vixar ID instance. Refresh depends on provider policy; new Vixar ID clients do not currently receive refresh tokens.
 
 Before using a `UserInfo` response, compare its subject with the subject from
 the original verified ID token. `UserInfoVerified(ctx, accessToken, identity)`
