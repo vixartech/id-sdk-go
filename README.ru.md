@@ -22,6 +22,6 @@ git submodule update --init --recursive
 make go/lint go/test go/test/race go/test/cover go/vuln
 ```
 
-Цель lint по умолчанию использует Go 1.26.11, совместимый с общим линтером. При необходимости задайте `GOTOOLCHAIN` явно.
+Проверки lint и уязвимостей по умолчанию используют Go 1.26.11, совместимый с общим линтером. При необходимости задайте `GOTOOLCHAIN` явно.
 
 Лицензия: [Apache-2.0](LICENSE).

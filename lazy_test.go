@@ -60,7 +60,6 @@ func TestLazyClientRecoversWithoutContactingIssuerAtConstruction(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	//nolint:err113 // Preserve exact context error identity for existing callers.
 	if _, err := client.Client(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled context: %v", err)
 	}

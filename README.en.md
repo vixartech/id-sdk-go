@@ -22,6 +22,6 @@ git submodule update --init --recursive
 make go/lint go/test go/test/race go/test/cover go/vuln
 ```
 
-The lint target defaults to Go 1.26.11 to match the shared linter; set `GOTOOLCHAIN` explicitly to override it.
+Lint and vulnerability checks default to Go 1.26.11 to match the shared linter; set `GOTOOLCHAIN` explicitly to override it.
 
 Licensed under [Apache-2.0](LICENSE).
