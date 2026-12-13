@@ -11,7 +11,7 @@ A Go OpenID Connect client for Vixar ID. Connect an app to a shared account with
 
 ## Requirements
 
-Go 1.25 or newer and a registered public or confidential OAuth client. Version 1.0.0 is being prepared; the currently published module is a preview. See the [integration guide](docs/en/integration.md) for its version and security constraints.
+Go 1.25 or newer and a registered public or confidential OAuth client. See the [integration guide](docs/en/integration.md) for version 1.0.0 requirements and examples.
 
 ## Development checks
 

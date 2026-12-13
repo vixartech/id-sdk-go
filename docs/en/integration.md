@@ -8,12 +8,12 @@
 
 
 An independent OpenID Connect client for public and confidential applications.
-Version 1.0.0 is being prepared and has not been published yet; the currently published preview is `v0.1.0-alpha.5`. It uses `go-oidc` for ID-token verification and
+The SDK uses `go-oidc` for ID-token verification and
 `golang.org/x/oauth2` for OAuth and PKCE; it does not import private Vixar code.
 The module targets Go 1.25 and newer; use a currently supported, patched Go
 toolchain when building production services.
 
-After version 1.0.0 is released, install it with:
+Installation command after the v1.0.0 release
 
 ```sh
 go get github.com/vixartech/id-sdk-go@v1.0.0
@@ -66,7 +66,7 @@ finish using the client and keys they already acquired.
 
 ## Refresh and profile verification
 
-The preview also exposes token introspection, UserInfo, refresh and revocation. The
+The SDK also exposes token introspection, UserInfo, refresh and revocation. The
 resource server must enforce its own client, audience, scope, expiry and access
 policy after introspection. UserInfo, introspection and revocation were exercised against an isolated Vixar ID instance. Refresh depends on provider policy; new Vixar ID clients do not currently receive refresh tokens.
 
@@ -74,10 +74,8 @@ Before using a `UserInfo` response, compare its subject with the subject from
 the original verified ID token. `UserInfoVerified(ctx, accessToken, identity)`
 performs this check using the trusted `Identity` saved after the original
 login. Reject a mismatch; never use a profile returned for another subject.
-`UserInfoVerified` is available from `v0.1.0-alpha.3`. This version also checks
-issuer and audience on signed UserInfo responses; alpha.1 and alpha.2 callers
-must check those claims themselves before using a signed response. From
-alpha.4, `CacheTTL` also bounds signing-key caching for signed UserInfo.
+The SDK also checks the issuer and audience on signed UserInfo responses.
+`CacheTTL` bounds signing-key caching for signed UserInfo.
 
 `StatusError` exposes HTTP status codes from provider responses without exposing
 response bodies. `ErrUnavailable` identifies transport failures or invalid
@@ -97,9 +95,8 @@ process restarts. Never accept the identity from a browser or an unverified
 token. The returned `Result.IDToken` is nil if the provider omits an ID token.
 If refresh fails, end the session and require login: the provider may already
 have rotated the refresh token even if the response could not be validated.
-This API is available from `v0.1.0-alpha.2`.
 
-This preview does not provide browser/session storage, global logout,
+The SDK does not provide browser/session storage, global logout,
 Vixar-specific central sessions or HTTP middleware. Do not use an ID token as
 an API bearer token.
 
