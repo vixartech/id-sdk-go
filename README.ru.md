@@ -15,7 +15,8 @@ Go 1.25 или новее и зарегистрированный публичн
 
 ## Проверки при разработке
 
-Go 1.25+, Make, golangci-lint v2 и [govulncheck](https://go.dev/doc/security/vuln/)
+Для проверок нужны Go и Make. Команды сами установят golangci-lint и govulncheck в `.bin`.
+
 
 ```sh
 make check

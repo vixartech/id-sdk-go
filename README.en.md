@@ -15,7 +15,8 @@ Go 1.25 or newer and a registered public or confidential OAuth client. See the [
 
 ## Development checks
 
-Go 1.25+, Make, golangci-lint v2 and [govulncheck](https://go.dev/doc/security/vuln/)
+Run the checks with Go and Make. The targets install golangci-lint and govulncheck in `.bin`.
+
 
 ```sh
 make check
