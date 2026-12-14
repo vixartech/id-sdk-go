@@ -17,7 +17,6 @@ Go 1.25 или новее и зарегистрированный публичн
 
 Для проверок нужны Go и Make. Команды сами установят golangci-lint и govulncheck в `.bin`.
 
-
 ```sh
 make check
 make go/test/cover

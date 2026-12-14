@@ -6,17 +6,14 @@
 - [Handle the callback](#handle-the-callback)
 - [Refresh and profile verification](#refresh-and-profile-verification)
 
-
 An independent OpenID Connect client for public and confidential applications.
 The SDK uses `go-oidc` for ID-token verification and
 `golang.org/x/oauth2` for OAuth and PKCE; it does not import private Vixar code.
 The module targets Go 1.25 and newer; use a currently supported, patched Go
 toolchain when building production services.
 
-Installation command after the v1.0.0 release
-
 ```sh
-go get github.com/vixartech/id-sdk-go@v1.0.0
+go get github.com/vixartech/id-sdk-go@v1.0.1
 ```
 
 ## Start sign-in

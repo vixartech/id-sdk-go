@@ -15,10 +15,8 @@
 
 ## Установите библиотеку
 
-Команда установки после публикации версии 1.0.0
-
 ```sh
-go get github.com/vixartech/id-sdk-go@v1.0.0
+go get github.com/vixartech/id-sdk-go@v1.0.1
 ```
 
 Нужен Go 1.25 или новее. Зависимости для OAuth и проверки ID-токенов: `golang.org/x/oauth2` и `go-oidc`.
