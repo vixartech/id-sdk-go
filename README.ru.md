@@ -15,13 +15,12 @@ Go 1.25 или новее и зарегистрированный публичн
 
 ## Проверки при разработке
 
-Инициализируйте публичный submodule Platform и запустите общие проверки из корня репозитория:
+Go 1.25+, Make, golangci-lint v2 и [govulncheck](https://go.dev/doc/security/vuln/)
 
 ```sh
-git submodule update --init --recursive
-make go/lint go/test go/test/race go/test/cover go/vuln
+make check
+make go/test/cover
+make go/vuln
 ```
-
-Проверки lint и уязвимостей по умолчанию используют Go 1.26.11, совместимый с общим линтером. При необходимости задайте `GOTOOLCHAIN` явно.
 
 Лицензия: [Apache-2.0](LICENSE).

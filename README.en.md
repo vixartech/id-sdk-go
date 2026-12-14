@@ -15,13 +15,12 @@ Go 1.25 or newer and a registered public or confidential OAuth client. See the [
 
 ## Development checks
 
-Initialize the public Platform submodule and run the shared checks from the repository root:
+Go 1.25+, Make, golangci-lint v2 and [govulncheck](https://go.dev/doc/security/vuln/)
 
 ```sh
-git submodule update --init --recursive
-make go/lint go/test go/test/race go/test/cover go/vuln
+make check
+make go/test/cover
+make go/vuln
 ```
-
-Lint and vulnerability checks default to Go 1.26.11 to match the shared linter; set `GOTOOLCHAIN` explicitly to override it.
 
 Licensed under [Apache-2.0](LICENSE).
