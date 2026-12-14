@@ -7,7 +7,7 @@ A Go OpenID Connect client for Vixar ID. Connect an app to a shared account with
 - [Create a client and implement sign-in](docs/en/integration.md)
 - [Use the original verified identity for refresh and UserInfo](docs/en/integration.md#refresh-and-profile-verification)
 - [SDK design](docs/en/architecture.md)
-- [Configure an app in Vixar ID](https://id.vixar.cc/docs)
+- [Configure an app in Vixar ID](https://cc.vixar.cc/1A6o9)
 
 ## Requirements
 

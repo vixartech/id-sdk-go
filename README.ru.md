@@ -7,7 +7,7 @@
 - [Настроить клиент и вход](docs/ru/integration.md)
 - [Обработать возврат, токены и ошибки](docs/ru/integration.md#обработайте-возврат)
 - [Как устроен SDK](docs/ru/architecture.md)
-- [Создать приложение в Vixar ID](https://id.vixar.cc/docs)
+- [Создать приложение в Vixar ID](https://cc.vixar.cc/0J1UT)
 
 ## Требования
 
