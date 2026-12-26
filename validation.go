@@ -36,10 +36,6 @@ func providerError(ctx context.Context, err error) error {
 	return ErrUnavailable
 }
 
-func contains(values []string, value string) bool {
-	return slices.Contains(values, value)
-}
-
 func validProof(value string) bool {
 	if len(value) < 43 || len(value) > 128 {
 		return false
@@ -54,54 +50,56 @@ func validProof(value string) bool {
 	return true
 }
 
-//nolint:gocyclo,cyclop // URL validation intentionally rejects each unsafe form.
-func validURL(raw string, allowQuery bool) bool {
+func parseEndpoint(raw string) *url.URL {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || (!allowQuery && u.RawQuery != "") {
-		return false
+	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || !secureEndpoint(u) {
+		return nil
 	}
 
+	return u
+}
+
+func secureEndpoint(u *url.URL) bool {
 	if u.Scheme == "https" {
 		return true
 	}
 
 	host := u.Hostname()
-	ip := net.ParseIP(host)
 
-	return u.Scheme == "http" && (host == "localhost" || (ip != nil && ip.IsLoopback()))
+	return u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
+func validIssuerURL(raw string) bool {
+	u := parseEndpoint(raw)
+
+	return u != nil && u.RawQuery == ""
 }
 
 func validRedirectURL(raw string) bool {
-	return validURL(raw, true) && !queryConflicts(raw, []string{
+	return validEndpointQuery(raw, []string{
 		"code", "state", "error", "error_description", "error_uri", "iss", "session_state",
 	})
 }
 
 func validAuthorizationURL(raw string) bool {
-	return validURL(raw, true) && !queryConflicts(raw, []string{
+	return validEndpointQuery(raw, []string{
 		"client_id", "redirect_uri", "response_type", "scope", "state", "nonce",
 		"code_challenge", "code_challenge_method",
 	})
 }
 
-func queryConflicts(raw string, reserved []string) bool {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return true
+func validEndpointQuery(raw string, reserved []string) bool {
+	u := parseEndpoint(raw)
+	if u == nil {
+		return false
 	}
 
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return true
+		return false
 	}
 
-	for _, key := range reserved {
-		if _, ok := query[key]; ok {
-			return true
-		}
-	}
-
-	return false
+	return !slices.ContainsFunc(reserved, query.Has)
 }
 
 func retainsQuery(actual, expected url.Values) bool {
@@ -115,6 +113,6 @@ func retainsQuery(actual, expected url.Values) bool {
 }
 
 func validConfig(cfg Config) bool {
-	return cfg.ClientID != "" && validURL(cfg.Issuer, false) &&
+	return cfg.ClientID != "" && validIssuerURL(cfg.Issuer) &&
 		validRedirectURL(cfg.RedirectURI) && cfg.MaxTokenResponseBytes >= 0 && cfg.CacheTTL >= 0
 }

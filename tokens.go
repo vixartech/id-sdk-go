@@ -201,7 +201,8 @@ func validOptionalAuthTime(raw json.RawMessage, expected *int64) bool {
 }
 
 func (c *Client) validOriginalIdentity(original Identity) bool {
-	return original.Issuer == c.issuer && original.Subject != "" && contains(original.Audience, c.config.ClientID) &&
+	return original.Issuer == c.issuer && original.Subject != "" &&
+		slices.Contains(original.Audience, c.config.ClientID) &&
 		(original.AuthorizedParty == "" || original.AuthorizedParty == c.config.ClientID) &&
 		(len(original.Audience) == 1 || original.AuthorizedParty == c.config.ClientID)
 }
@@ -276,7 +277,7 @@ func (c *Client) validSignedUserInfo(ctx context.Context, info *oidc.UserInfo, b
 		return false
 	}
 
-	return claims.Issuer == c.issuer && contains(claims.Audience, c.config.ClientID)
+	return claims.Issuer == c.issuer && slices.Contains(claims.Audience, c.config.ClientID)
 }
 
 // UserInfoVerified returns profile claims only if their subject matches the

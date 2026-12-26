@@ -172,13 +172,15 @@ func prepareHTTPClient(configured *http.Client) *http.Client {
 }
 
 func validIssuerMetadata(metadata issuerMetadata, endpoint oauth2.Endpoint) bool {
-	return validAuthorizationURL(endpoint.AuthURL) && validURL(endpoint.TokenURL, true) &&
-		validURL(metadata.JWKSURI, true) && contains(metadata.CodeChallengeMethods, "S256") &&
+	return validAuthorizationURL(endpoint.AuthURL) && parseEndpoint(endpoint.TokenURL) != nil &&
+		parseEndpoint(metadata.JWKSURI) != nil && slices.Contains(metadata.CodeChallengeMethods, "S256") &&
 		validOptionalEndpoint(metadata.IntrospectionURL) && validOptionalEndpoint(metadata.RevocationURL) &&
 		validOptionalEndpoint(metadata.UserInfoURL)
 }
 
-func validOptionalEndpoint(endpoint string) bool { return endpoint == "" || validURL(endpoint, true) }
+func validOptionalEndpoint(endpoint string) bool {
+	return endpoint == "" || parseEndpoint(endpoint) != nil
+}
 
 func configureTokenTransport(client *http.Client, endpoint string, limit int64) {
 	if limit == 0 {
@@ -201,7 +203,7 @@ func oauthConfig(cfg Config, endpoint oauth2.Endpoint) oauth2.Config {
 
 	scopes := []string{oidc.ScopeOpenID}
 	for _, scope := range cfg.Scopes {
-		if !contains(scopes, scope) {
+		if !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
 	}
