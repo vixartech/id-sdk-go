@@ -99,5 +99,5 @@ an API bearer token.
 
 The default tests use an isolated test issuer. To check only live discovery and
 local authorization URL generation, opt in with
-`VIXAR_ID_LIVE_DISCOVERY=https://id.vixar.cc go test -run TestLiveDiscovery`.
+`VIXAR_ID_LIVE_DISCOVERY=https://id.vixar.cc go test -tags=integration -run TestLiveDiscovery`.
 This does not authenticate a user or exercise a token exchange.

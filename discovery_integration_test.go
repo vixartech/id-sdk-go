@@ -1,3 +1,5 @@
+//go:build integration
+
 package id_test
 
 import (
