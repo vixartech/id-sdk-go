@@ -1,338 +1,75 @@
 package id_test
 
 import (
-	"context"
-	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"math/big"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	id "github.com/vixartech/id-sdk-go"
 )
 
-//nolint:gocognit,maintidx,gocyclo,funlen,cyclop // OAuth cases share a deliberately stateful test issuer.
-func TestLogin(t *testing.T) {
-	t.Parallel()
+type login struct {
+	issuer      *testIssuer
+	client      *id.Client
+	callback    *url.URL
+	transaction id.Transaction
+}
 
-	ctx := context.Background()
+func startLogin(t *testing.T, key *rsa.PrivateKey) login {
+	t.Helper()
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var (
-		issuer, nonce, challenge string
-		authorizationQuery       string
-	)
-
-	const testSubject = "user"
-
-	userInfoSubject := testSubject
-
-	var userInfoSigned map[string]any
-
-	badSignature := false
-	oversized := false
-
-	var (
-		jwksState     atomic.Int32
-		overrides     map[string]any
-		refreshClaims map[string]any
-	)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
-			writeJSON(t, w, map[string]any{
-				"issuer":                 issuer,
-				"authorization_endpoint": issuer + "/authorize" + authorizationQuery,
-				"token_endpoint":         issuer + "/token",
-				"jwks_uri":               issuer + "/jwks", "response_types_supported": []string{"code"},
-				"introspection_endpoint": issuer + "/introspect", "revocation_endpoint": issuer + "/revoke",
-				"userinfo_endpoint":                issuer + "/userinfo",
-				"code_challenge_methods_supported": []string{"S256"}, "id_token_signing_alg_values_supported": []string{"RS256"},
-			})
-		case "/jwks":
-			if jwksState.Load() == 1 {
-				writeBytes(t, w, []byte(`{"keys":[]}`))
-
-				return
-			}
-
-			if jwksState.Load() == 2 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-
-				return
-			}
-
-			encode := base64.RawURLEncoding.EncodeToString
-			writeJSON(t, w, map[string]any{"keys": []any{map[string]any{
-				"kty": "RSA", "kid": "test", "alg": "RS256", "use": "sig", "n": encode(key.N.Bytes()),
-				"e": encode(big.NewInt(int64(key.E)).Bytes()),
-			}}})
-		case "/token":
-			parseTestForm(t, r)
-
-			if oversized {
-				writeBytes(t, w, []byte(strings.Repeat("x", 65537)))
-
-				return
-			}
-
-			if r.Form.Get("grant_type") == "refresh_token" {
-				if r.Form.Get("refresh_token") != "old" {
-					w.WriteHeader(http.StatusBadRequest)
-
-					return
-				}
-
-				response := map[string]any{
-					"access_token":  "renewed",
-					"token_type":    "Bearer",
-					"refresh_token": "new",
-					"expires_in":    300,
-				}
-
-				if refreshClaims != nil {
-					now := time.Now().Unix()
-
-					claims := map[string]any{"iss": issuer, "sub": testSubject, "aud": "app", "iat": now, "exp": now + 300}
-					maps.Copy(claims, refreshClaims)
-
-					response["id_token"] = signedToken(t, key, claims, badSignature)
-				}
-
-				writeJSON(t, w, response)
-
-				return
-			}
-
-			digest := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-			if base64.RawURLEncoding.EncodeToString(digest[:]) != challenge {
-				w.WriteHeader(http.StatusBadRequest)
-				writeBytes(t, w, []byte(`{"error":"invalid_grant"}`))
-
-				return
-			}
-
-			now := time.Now().Unix()
-
-			claims := map[string]any{
-				"iss":   issuer,
-				"sub":   testSubject,
-				"aud":   "app",
-				"iat":   now,
-				"exp":   now + 300,
-				"nonce": nonce,
-			}
-			maps.Copy(claims, overrides)
-
-			raw := signedToken(t, key, claims, badSignature)
-			writeJSON(t, w, map[string]any{
-				"access_token": "access",
-				"token_type":   "Bearer",
-				"expires_in":   300,
-				"id_token":     raw,
-			})
-		case "/introspect":
-			clientID, secret, ok := r.BasicAuth()
-			if !ok || clientID != "app" || secret != "secret" {
-				w.WriteHeader(http.StatusUnauthorized)
-
-				return
-			}
-
-			parseTestForm(t, r)
-			writeJSON(t, w, map[string]any{
-				"active":    r.Form.Get("token") == "access",
-				"sub":       testSubject,
-				"client_id": "app",
-				"aud":       "api",
-			})
-		case "/revoke":
-			writeBytes(t, w, []byte(`{}`))
-		case "/userinfo":
-			if r.Header.Get("Authorization") != "Bearer access" {
-				w.WriteHeader(http.StatusUnauthorized)
-
-				return
-			}
-
-			if userInfoSigned != nil {
-				claims := map[string]any{"sub": userInfoSubject, "iss": issuer, "aud": "app"}
-				maps.Copy(claims, userInfoSigned)
-
-				w.Header().Set("Content-Type", "application/jwt")
-				writeBytes(t, w, []byte(signedToken(t, key, claims, badSignature)))
-
-				return
-			}
-
-			writeJSON(t, w, map[string]any{"sub": userInfoSubject, "preferred_username": "reader"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	issuer = server.URL
-
-	client, err := id.New(ctx, id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: issuer + "/callback",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newIssuer(t, key)
+	client := s.client(t, id.Config{})
 
 	location, transaction, err := client.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	authorize, err := url.Parse(location)
-	if err != nil {
-		t.Fatal(err)
-	}
+	authorize := parseURL(t, location)
 
-	nonce, challenge = authorize.Query().Get("nonce"), authorize.Query().Get("code_challenge")
-	if authorize.Query().Get("code_challenge_method") != "S256" || nonce != transaction.Nonce {
+	s.nonce, s.challenge = authorize.Query().Get("nonce"), authorize.Query().Get("code_challenge")
+	if authorize.Query().Get("code_challenge_method") != "S256" || s.nonce != transaction.Nonce {
 		t.Fatal("incorrect authorization request")
 	}
 
-	callback, err := url.Parse(fmt.Sprintf("%s/callback?code=code&state=%s", issuer, transaction.State))
+	callback := parseURL(t, fmt.Sprintf("%s/callback?code=code&state=%s", s.url, transaction.State))
+
+	return login{s, client, callback, transaction}
+}
+
+func (s *testIssuer) client(t *testing.T, cfg id.Config) *id.Client {
+	t.Helper()
+
+	cfg.Issuer = s.url
+	cfg.ClientID = testClientID
+
+	if cfg.RedirectURI == "" {
+		cfg.RedirectURI = s.url + "/callback"
+	}
+
+	client, err := id.New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	wrong := transaction
+	return client
+}
 
-	wrong.State = strings.Repeat("x", 43)
-	if _, completeErr := client.Complete(ctx, callback, wrong); !errors.Is(completeErr, id.ErrInvalid) {
-		t.Fatal("accepted incorrect state")
-	}
+func (l login) identity(t *testing.T) id.Identity {
+	t.Helper()
 
-	duplicate := *callback
-
-	duplicate.RawQuery += "&state=" + url.QueryEscape(transaction.State)
-	if _, completeErr := client.Complete(ctx, &duplicate, transaction); !errors.Is(completeErr, id.ErrInvalid) {
-		t.Fatal("accepted duplicate state")
-	}
-
-	wrongCallback := *callback
-
-	wrongCallback.Path = "/other"
-	if _, completeErr := client.Complete(ctx, &wrongCallback, transaction); !errors.Is(completeErr, id.ErrInvalid) {
-		t.Fatal("accepted a different callback path")
-	}
-
-	wrong = transaction
-
-	wrong.Nonce = strings.Repeat("x", 43)
-	if _, completeErr := client.Complete(ctx, callback, wrong); completeErr == nil {
-		t.Fatal("accepted incorrect nonce")
-	}
-
-	wrong = transaction
-	wrong.CodeVerifier = strings.Repeat("x", 43)
-	_, err = client.Complete(ctx, callback, wrong)
-
-	var tokenStatus id.StatusError
-	if !errors.As(err, &tokenStatus) || tokenStatus.StatusCode != http.StatusBadRequest {
-		t.Fatalf("incorrect PKCE verifier status: %v", err)
-	}
-
-	result, err := client.Complete(ctx, callback, transaction)
+	result, err := l.client.Complete(t.Context(), l.callback, l.transaction)
 	if err != nil || result.IDToken.Subject != testSubject {
 		t.Fatalf("valid callback: %v", err)
 	}
-
-	authorizationQuery = "?tenant=blue&hint=a%2Bb"
-	redirectURI := issuer + "/callback?route=reader&tag=a%2Bb"
-
-	queryClient, err := id.New(ctx, id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: redirectURI,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	queryURL, err := queryClient.AuthorizationURL(transaction)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	queryAuth, err := url.Parse(queryURL)
-	if err != nil ||
-		queryAuth.Query().Get("tenant") != "blue" ||
-		queryAuth.Query().Get("hint") != "a+b" ||
-		queryAuth.Query().Get("redirect_uri") != redirectURI {
-		t.Fatalf("authorization endpoint query not preserved: %v", err)
-	}
-
-	response := "code=code&state=" + transaction.State
-	for _, raw := range []string{
-		issuer + "/callback?route=other&tag=a%2Bb&" + response,
-		issuer + "/callback?route=reader&" + response,
-		redirectURI + "&route=other&" + response,
-	} {
-		candidate, parseErr := url.Parse(raw)
-		if parseErr != nil {
-			t.Fatal(parseErr)
-		}
-
-		if _, completeErr := queryClient.Complete(ctx, candidate, transaction); !errors.Is(completeErr, id.ErrInvalid) {
-			t.Fatalf("accepted altered callback query: %v", completeErr)
-		}
-	}
-
-	queryCallback, parseErr := url.Parse(redirectURI + "&" + response)
-	if parseErr != nil {
-		t.Fatal(parseErr)
-	}
-
-	if _, completeErr := queryClient.Complete(ctx, queryCallback, transaction); completeErr != nil {
-		t.Fatalf("valid callback query: %v", completeErr)
-	}
-
-	authorizationQuery = "?state=unexpected"
-
-	if _, configErr := id.New(ctx, id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: redirectURI,
-	}); !errors.Is(configErr, id.ErrInvalid) {
-		t.Fatalf("accepted conflicting authorization query: %v", configErr)
-	}
-
-	if _, lazyErr := id.NewLazyClient(id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: issuer + "/callback?code=reserved",
-	}); !errors.Is(lazyErr, id.ErrInvalid) {
-		t.Fatalf("accepted reserved callback query: %v", lazyErr)
-	}
-
-	authorizationQuery = ""
 
 	identity, err := result.Identity()
 	if err != nil {
@@ -349,102 +86,279 @@ func TestLogin(t *testing.T) {
 		t.Fatal(decodeErr)
 	}
 
+	return restored
+}
+
+func TestLogin(t *testing.T) {
+	t.Parallel()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		check func(*testing.T, login)
+	}{
+		{"Callback", checkCallback},
+		{"Proof", checkProof},
+		{"AuthorizationQuery", checkAuthorizationQuery},
+		{"CallbackQuery", checkCallbackQuery},
+		{"ReservedQuery", checkReservedQuery},
+		{"VerifiedRefresh", checkVerifiedRefresh},
+		{"RejectedRefresh", checkRejectedRefresh},
+		{"MultipleAudiences", checkMultipleAudiences},
+		{"SigningKeyExpiry", checkSigningKeyExpiry},
+		{"RejectedToken", checkRejectedToken},
+		{"OversizedToken", checkOversizedToken},
+		{"Introspection", checkIntrospection},
+		{"UserInfo", checkUserInfo},
+		{"SignedUserInfo", checkSignedUserInfo},
+		{"UserInfoKeyExpiry", checkUserInfoKeyExpiry},
+		{"WrongIssuer", checkWrongIssuer},
+		{"UserInfoStatus", checkUserInfoStatus},
+		{"Refresh", checkRefresh},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.check(t, startLogin(t, key))
+		})
+	}
+}
+
+func checkCallback(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	client := l.client
+	callback := l.callback
+	transaction := l.transaction
+
+	wrong := transaction
+	wrong.State = strings.Repeat("x", 43)
+
+	if _, completeErr := client.Complete(ctx, callback, wrong); !errors.Is(completeErr, id.ErrInvalid) {
+		t.Fatal("accepted incorrect state")
+	}
+
+	duplicate := *callback
+	duplicate.RawQuery += "&state=" + url.QueryEscape(transaction.State)
+
+	if _, completeErr := client.Complete(ctx, &duplicate, transaction); !errors.Is(completeErr, id.ErrInvalid) {
+		t.Fatal("accepted duplicate state")
+	}
+
+	wrongCallback := *callback
+	wrongCallback.Path = "/other"
+
+	if _, completeErr := client.Complete(ctx, &wrongCallback, transaction); !errors.Is(completeErr, id.ErrInvalid) {
+		t.Fatal("accepted a different callback path")
+	}
+}
+
+func checkProof(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	client := l.client
+	callback := l.callback
+	transaction := l.transaction
+
+	wrong := transaction
+	wrong.Nonce = strings.Repeat("x", 43)
+
+	if _, completeErr := client.Complete(ctx, callback, wrong); completeErr == nil {
+		t.Fatal("accepted incorrect nonce")
+	}
+
+	wrong = transaction
+	wrong.CodeVerifier = strings.Repeat("x", 43)
+	_, err := client.Complete(ctx, callback, wrong)
+
+	var tokenStatus id.StatusError
+	if !errors.As(err, &tokenStatus) || tokenStatus.StatusCode != http.StatusBadRequest {
+		t.Fatalf("incorrect PKCE verifier status: %v", err)
+	}
+}
+
+func checkAuthorizationQuery(t *testing.T, l login) {
+	t.Helper()
+
+	issuer := l.issuer.url
+	transaction := l.transaction
+
+	l.issuer.authorizationQuery = "?tenant=blue&hint=a%2Bb"
+	redirectURI := issuer + "/callback?route=reader&tag=a%2Bb"
+	queryClient := l.issuer.client(t, id.Config{RedirectURI: redirectURI})
+
+	queryURL, err := queryClient.AuthorizationURL(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queryAuth, err := url.Parse(queryURL)
+	if err != nil ||
+		queryAuth.Query().Get("tenant") != "blue" ||
+		queryAuth.Query().Get("hint") != "a+b" ||
+		queryAuth.Query().Get("redirect_uri") != redirectURI {
+		t.Fatalf("authorization endpoint query not preserved: %v", err)
+	}
+}
+
+func checkCallbackQuery(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	issuer := l.issuer.url
+	transaction := l.transaction
+
+	l.issuer.authorizationQuery = "?tenant=blue&hint=a%2Bb"
+	redirectURI := issuer + "/callback?route=reader&tag=a%2Bb"
+	queryClient := l.issuer.client(t, id.Config{RedirectURI: redirectURI})
+
+	response := "code=code&state=" + transaction.State
+	for _, raw := range []string{
+		issuer + "/callback?route=other&tag=a%2Bb&" + response,
+		issuer + "/callback?route=reader&" + response,
+		redirectURI + "&route=other&" + response,
+	} {
+		candidate := parseURL(t, raw)
+
+		if _, completeErr := queryClient.Complete(ctx, candidate, transaction); !errors.Is(completeErr, id.ErrInvalid) {
+			t.Fatalf("accepted altered callback query: %v", completeErr)
+		}
+	}
+
+	queryCallback := parseURL(t, redirectURI+"&"+response)
+
+	if _, completeErr := queryClient.Complete(ctx, queryCallback, transaction); completeErr != nil {
+		t.Fatalf("valid callback query: %v", completeErr)
+	}
+}
+
+func checkReservedQuery(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	issuer := l.issuer.url
+
+	l.issuer.authorizationQuery = "?state=unexpected"
+
+	if _, configErr := id.New(ctx, id.Config{
+		Issuer:      issuer,
+		ClientID:    testClientID,
+		RedirectURI: issuer + "/callback?route=reader&tag=a%2Bb",
+	}); !errors.Is(configErr, id.ErrInvalid) {
+		t.Fatalf("accepted conflicting authorization query: %v", configErr)
+	}
+
+	if _, lazyErr := id.NewLazyClient(id.Config{
+		Issuer:      issuer,
+		ClientID:    testClientID,
+		RedirectURI: issuer + "/callback?code=reserved",
+	}); !errors.Is(lazyErr, id.ErrInvalid) {
+		t.Fatalf("accepted reserved callback query: %v", lazyErr)
+	}
+}
+
+func checkVerifiedRefresh(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	restored := l.identity(t)
+	client := l.client
+
 	withoutID, err := client.RefreshVerified(ctx, "old", restored)
 	if err != nil || withoutID.IDToken != nil || withoutID.Token.RefreshToken != "new" {
 		t.Fatalf("refresh without ID token: %+v %v", withoutID, err)
 	}
 
-	refreshClaims = map[string]any{"nonce": nonce}
+	l.issuer.refreshClaims = map[string]any{"nonce": l.issuer.nonce}
 
 	verified, err := client.RefreshVerified(ctx, "old", restored)
 	if err != nil || verified.IDToken == nil || verified.IDToken.Subject != testSubject {
 		t.Fatalf("verified refresh: %+v %v", verified, err)
 	}
+}
 
-	for _, claims := range []map[string]any{
-		{"sub": "other"},
-		{"iss": "https://other.example"},
-		{"aud": []string{"app", "other"}},
-		{"nonce": "other"},
-		{"nonce": ""},
-		{"nonce": nil},
-		{"azp": "app"},
-		{"azp": ""},
-		{"azp": nil},
-		{"auth_time": time.Now().Unix()},
-		{"auth_time": nil},
-		{"iat": time.Now().Add(time.Hour).Unix()},
-		{"exp": time.Now().Add(-time.Minute).Unix()},
-		{"at_hash": "wrong"},
-	} {
-		refreshClaims = claims
+func checkRejectedRefresh(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	restored := l.identity(t)
+	client := l.client
+
+	for _, claims := range invalidRefreshClaims() {
+		l.issuer.refreshClaims = claims
 		if _, refreshErr := client.RefreshVerified(ctx, "old", restored); !errors.Is(refreshErr, id.ErrInvalid) {
 			t.Fatalf("accepted invalid refreshed claims %v: %v", claims, refreshErr)
 		}
 	}
 
-	refreshClaims = map[string]any{}
-	badSignature = true
+	l.issuer.refreshClaims = map[string]any{}
+	l.issuer.badSignature = true
 
 	if _, refreshErr := client.RefreshVerified(ctx, "old", restored); !errors.Is(refreshErr, id.ErrInvalid) {
 		t.Fatalf("accepted invalid refreshed signature: %v", refreshErr)
 	}
+}
 
-	badSignature = false
-	refreshClaims = nil
+func checkMultipleAudiences(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	client := l.client
+
 	when := time.Now().Add(-time.Minute).Unix()
-	overrides = map[string]any{"aud": []string{"app", "other"}, "azp": "app", "auth_time": when}
+	l.issuer.overrides = map[string]any{"aud": []string{testClientID, "other"}, "azp": testClientID, "auth_time": when}
 
-	multi, err := client.Complete(ctx, callback, transaction)
-	if err != nil {
-		t.Fatal(err)
-	}
+	multiIdentity := l.identity(t)
 
-	multiIdentity, err := multi.Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	refreshClaims = map[string]any{"aud": []string{"other", "app"}, "azp": "app", "auth_time": when}
+	l.issuer.refreshClaims = map[string]any{"aud": []string{"other", testClientID}, "azp": testClientID, "auth_time": when}
 
 	if _, refreshErr := client.RefreshVerified(ctx, "old", multiIdentity); refreshErr != nil {
 		t.Fatalf("valid reordered audience and auth_time: %v", refreshErr)
 	}
 
-	refreshClaims["auth_time"] = when + 1
+	l.issuer.refreshClaims["auth_time"] = when + 1
 
 	if _, refreshErr := client.RefreshVerified(ctx, "old", multiIdentity); !errors.Is(refreshErr, id.ErrInvalid) {
 		t.Fatalf("accepted changed auth_time: %v", refreshErr)
 	}
+}
 
-	refreshClaims = nil
-	overrides = nil
+func checkSigningKeyExpiry(t *testing.T, l login) {
+	t.Helper()
 
-	rotating, err := id.New(ctx, id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: issuer + "/callback",
-		CacheTTL:    time.Nanosecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := t.Context()
+	callback := l.callback
+	transaction := l.transaction
 
+	rotating := l.issuer.client(t, id.Config{CacheTTL: time.Nanosecond})
 	for _, state := range []int32{1, 2} {
-		jwksState.Store(0)
+		l.issuer.jwksState.Store(0)
 
 		if _, completeErr := rotating.Complete(ctx, callback, transaction); completeErr != nil {
 			t.Fatalf("populate signing key cache: %v", completeErr)
 		}
 
-		jwksState.Store(state)
+		l.issuer.jwksState.Store(state)
 
 		if _, completeErr := rotating.Complete(ctx, callback, transaction); completeErr == nil {
 			t.Fatalf("accepted cached key after expiry with JWKS state %d", state)
 		}
 	}
+}
 
-	jwksState.Store(0)
+func checkRejectedToken(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	client := l.client
+	callback := l.callback
+	transaction := l.transaction
 
 	for _, claims := range []map[string]any{
 		{"aud": "other-app"},
@@ -453,50 +367,58 @@ func TestLogin(t *testing.T) {
 		{"sub": ""},
 		{"iat": time.Now().Add(time.Hour).Unix()},
 		{"azp": "other-app"},
-		{"aud": []string{"app", "another"}},
+		{"aud": []string{testClientID, "another"}},
 		{"at_hash": "wrong"},
 	} {
-		overrides = claims
+		l.issuer.overrides = claims
 
 		if _, completeErr := client.Complete(ctx, callback, transaction); completeErr == nil {
 			t.Fatal("accepted invalid identity token claims")
 		}
 	}
 
-	overrides = nil
-	badSignature = true
+	l.issuer.overrides = nil
+	l.issuer.badSignature = true
 
 	if _, completeErr := client.Complete(ctx, callback, transaction); completeErr == nil {
 		t.Fatal("accepted incorrect signature")
 	}
+}
 
-	badSignature = false
-	oversized = true
+func checkOversizedToken(t *testing.T, l login) {
+	t.Helper()
 
-	if _, checkErr := client.Complete(ctx, callback, transaction); !errors.Is(checkErr, id.ErrUnavailable) {
+	l.issuer.oversized = true
+
+	_, checkErr := l.client.Complete(t.Context(), l.callback, l.transaction)
+	if !errors.Is(checkErr, id.ErrUnavailable) {
 		t.Fatalf("oversized token response: %v", checkErr)
 	}
+}
 
-	oversized = false
+func checkIntrospection(t *testing.T, l login) {
+	t.Helper()
 
-	confidential, err := id.New(ctx, id.Config{
-		Issuer:       issuer,
-		ClientID:     "app",
-		ClientSecret: "secret",
-		RedirectURI:  issuer + "/callback",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
 
 	info, err := confidential.Inspect(ctx, "access")
-	if err != nil || !info.Active || info.ClientID != "app" || len(info.Audience) != 1 || info.Audience[0] != "api" {
+	if err != nil || !info.Active || info.ClientID != testClientID ||
+		len(info.Audience) != 1 || info.Audience[0] != "api" {
 		t.Fatalf("introspection: %+v %v", info, err)
 	}
 
 	if checkErr := confidential.Revoke(ctx, "access"); checkErr != nil {
 		t.Fatal(checkErr)
 	}
+}
+
+func checkUserInfo(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
+	restored := l.identity(t)
 
 	profile, err := confidential.UserInfo(ctx, "access")
 	if err != nil || profile.Subject != testSubject {
@@ -508,48 +430,31 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("verified userinfo: %+v %v", profile, err)
 	}
 
-	userInfoSubject = "other"
+	l.issuer.userInfoSubject = "other"
 
 	if _, checkErr := confidential.UserInfoVerified(ctx, "access", restored); !errors.Is(checkErr, id.ErrInvalid) {
 		t.Fatalf("accepted userinfo for another subject: %v", checkErr)
 	}
 
-	userInfoSubject = ""
+	l.issuer.userInfoSubject = ""
 
 	if _, checkErr := confidential.UserInfo(ctx, "access"); !errors.Is(checkErr, id.ErrInvalid) {
 		t.Fatalf("accepted userinfo without subject: %v", checkErr)
 	}
+}
 
-	userInfoSubject = "user"
-	userInfoSigned = map[string]any{}
+func checkSignedUserInfo(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
+	restored := l.identity(t)
+
+	l.issuer.userInfoSigned = map[string]any{}
 
 	if _, checkErr := confidential.UserInfoVerified(ctx, "access", restored); checkErr != nil {
 		t.Fatalf("valid signed userinfo: %v", checkErr)
 	}
-
-	signedRotation, err := id.New(ctx, id.Config{
-		Issuer:      issuer,
-		ClientID:    "app",
-		RedirectURI: issuer + "/callback",
-		CacheTTL:    time.Nanosecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, checkErr := signedRotation.UserInfoVerified(ctx, "access", restored); checkErr != nil {
-		t.Fatalf("populate signed userinfo key cache: %v", checkErr)
-	}
-
-	for _, state := range []int32{1, 2} {
-		jwksState.Store(state)
-
-		if _, checkErr := signedRotation.UserInfoVerified(ctx, "access", restored); checkErr == nil {
-			t.Fatalf("accepted signed userinfo cached key after expiry with JWKS state %d", state)
-		}
-	}
-
-	jwksState.Store(0)
 
 	for _, claims := range []map[string]any{
 		{"iss": "https://other.example"},
@@ -557,21 +462,49 @@ func TestLogin(t *testing.T) {
 		{"iss": nil},
 		{"aud": nil},
 	} {
-		userInfoSigned = claims
+		l.issuer.userInfoSigned = claims
 		if _, checkErr := confidential.UserInfoVerified(ctx, "access", restored); !errors.Is(checkErr, id.ErrInvalid) {
 			t.Fatalf("accepted signed userinfo claims %v: %v", claims, checkErr)
 		}
 	}
 
-	userInfoSigned = map[string]any{}
-	badSignature = true
+	l.issuer.userInfoSigned = map[string]any{}
+	l.issuer.badSignature = true
 
 	if _, checkErr := confidential.UserInfoVerified(ctx, "access", restored); checkErr == nil {
 		t.Fatal("accepted signed userinfo with invalid signature")
 	}
+}
 
-	badSignature = false
-	userInfoSigned = nil
+func checkUserInfoKeyExpiry(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	restored := l.identity(t)
+
+	l.issuer.userInfoSigned = map[string]any{}
+
+	signedRotation := l.issuer.client(t, id.Config{CacheTTL: time.Nanosecond})
+	if _, checkErr := signedRotation.UserInfoVerified(ctx, "access", restored); checkErr != nil {
+		t.Fatalf("populate signed userinfo key cache: %v", checkErr)
+	}
+
+	for _, state := range []int32{1, 2} {
+		l.issuer.jwksState.Store(state)
+
+		if _, checkErr := signedRotation.UserInfoVerified(ctx, "access", restored); checkErr == nil {
+			t.Fatalf("accepted signed userinfo cached key after expiry with JWKS state %d", state)
+		}
+	}
+}
+
+func checkWrongIssuer(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
+	restored := l.identity(t)
+
 	wrongIdentity := restored
 
 	wrongIdentity.Issuer = "https://other.example"
@@ -582,13 +515,27 @@ func TestLogin(t *testing.T) {
 	if _, checkErr := confidential.RefreshVerified(ctx, "old", wrongIdentity); !errors.Is(checkErr, id.ErrInvalid) {
 		t.Fatalf("accepted refresh identity from another issuer: %v", checkErr)
 	}
+}
 
-	_, err = confidential.UserInfo(ctx, "invalid")
+func checkUserInfoStatus(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
+
+	_, err := confidential.UserInfo(ctx, "invalid")
 
 	var status id.StatusError
 	if !errors.As(err, &status) || status.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("userinfo invalid token status: %v", err)
 	}
+}
+
+func checkRefresh(t *testing.T, l login) {
+	t.Helper()
+
+	ctx := t.Context()
+	confidential := l.issuer.client(t, id.Config{ClientSecret: "secret"})
 
 	refreshed, err := confidential.Refresh(ctx, "old")
 	if err != nil || refreshed.AccessToken != "renewed" || refreshed.RefreshToken != "new" {
@@ -596,52 +543,32 @@ func TestLogin(t *testing.T) {
 	}
 }
 
-func signedToken(t *testing.T, key *rsa.PrivateKey, claims map[string]any, corrupt bool) string {
+func invalidRefreshClaims() []map[string]any {
+	return []map[string]any{
+		{"sub": "other"},
+		{"iss": "https://other.example"},
+		{"aud": []string{testClientID, "other"}},
+		{"nonce": "other"},
+		{"nonce": ""},
+		{"nonce": nil},
+		{"azp": testClientID},
+		{"azp": ""},
+		{"azp": nil},
+		{"auth_time": time.Now().Unix()},
+		{"auth_time": nil},
+		{"iat": time.Now().Add(time.Hour).Unix()},
+		{"exp": time.Now().Add(-time.Minute).Unix()},
+		{"at_hash": "wrong"},
+	}
+}
+
+func parseURL(t *testing.T, value string) *url.URL {
 	t.Helper()
 
-	encode := func(value any) string {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	value := encode(map[string]string{"alg": "RS256", "kid": "test"}) + "." + encode(claims)
-	hash := sha256.Sum256([]byte(value))
-
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+	parsed, err := url.Parse(value)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if corrupt {
-		signature[0] ^= 1
-	}
-
-	return value + "." + base64.RawURLEncoding.EncodeToString(signature)
-}
-
-func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
-	t.Helper()
-
-	if err := json.NewEncoder(w).Encode(value); err != nil {
-		t.Errorf("write JSON response: %v", err)
-	}
-}
-
-func writeBytes(t *testing.T, w http.ResponseWriter, value []byte) {
-	t.Helper()
-
-	if _, err := w.Write(value); err != nil {
-		t.Errorf("write response: %v", err)
-	}
-}
-
-func parseTestForm(t *testing.T, r *http.Request) {
-	t.Helper()
-
-	if err := r.ParseForm(); err != nil {
-		t.Errorf("parse request form: %v", err)
-	}
+	return parsed
 }
