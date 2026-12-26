@@ -21,7 +21,7 @@ func TestLazyClientRecoversWithoutContactingIssuerAtConstruction(t *testing.T) {
 		issuer string
 	)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 
@@ -72,7 +72,7 @@ func TestLazyClientWaitingForDiscoveryRespectsCancellation(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(started)
 		<-release
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -124,7 +124,7 @@ func TestLazyClientRefreshesExpiredDiscoveryAndFailsClosed(t *testing.T) {
 		issuer      string
 	)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 
 		if unavailable.Load() {

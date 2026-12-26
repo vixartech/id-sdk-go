@@ -17,6 +17,8 @@ Go 1.25 or newer and a registered public or confidential OAuth client. See the [
 
 Run the checks with Go and Make. The targets install golangci-lint and govulncheck in `.bin`.
 
+Use `make go/format` to apply formatting and sort imports. The checks leave source files unchanged.
+
 ```sh
 make check
 make go/test/cover
