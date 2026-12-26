@@ -8,10 +8,10 @@ import (
 )
 
 type endpointCase struct {
-	name     string
-	issuer   string
-	redirect string
-	wantErr  error
+	name        string
+	issuer      string
+	redirect    string
+	expectedErr error
 }
 
 func (tt endpointCase) check(t *testing.T) {
@@ -22,11 +22,11 @@ func (tt endpointCase) check(t *testing.T) {
 		ClientID:    testClientID,
 		RedirectURI: tt.redirect,
 	})
-	if !errors.Is(err, tt.wantErr) {
-		t.Fatalf("validation error = %v, want %v", err, tt.wantErr)
+	if !errors.Is(err, tt.expectedErr) {
+		t.Fatalf("validation error = %v, want %v", err, tt.expectedErr)
 	}
 
-	if (client == nil) != (tt.wantErr != nil) {
+	if (client == nil) != (tt.expectedErr != nil) {
 		t.Fatal("client must only be returned for valid endpoints")
 	}
 }
