@@ -4,26 +4,25 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/url"
-	"strings"
-	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
 
+// Transaction must be stored securely, bound to the browser and consumed once.
+type Transaction struct {
+	State        string
+	Nonce        string
+	CodeVerifier string
+}
+
 // Start creates an authorization URL and a browser-bound one-use transaction.
 func (c *Client) Start() (string, Transaction, error) {
-	state, err := randomValue()
-	if err != nil {
-		return "", Transaction{}, err
+	transaction := Transaction{
+		State:        oauth2.GenerateVerifier(),
+		Nonce:        oauth2.GenerateVerifier(),
+		CodeVerifier: oauth2.GenerateVerifier(),
 	}
-
-	nonce, err := randomValue()
-	if err != nil {
-		return "", Transaction{}, err
-	}
-
-	transaction := Transaction{State: state, Nonce: nonce, CodeVerifier: oauth2.GenerateVerifier()}
 	location, err := c.AuthorizationURL(transaction)
 
 	return location, transaction, err
@@ -32,7 +31,7 @@ func (c *Client) Start() (string, Transaction, error) {
 // AuthorizationURL constructs a request for an already-created transaction.
 // Store the transaction securely, bind it to the initiating browser, and use it once.
 func (c *Client) AuthorizationURL(transaction Transaction) (string, error) {
-	if !validProof(transaction.State) || !validProof(transaction.Nonce) || !validProof(transaction.CodeVerifier) {
+	if !validLoginTransaction(transaction) {
 		return "", errInvalid
 	}
 
@@ -90,47 +89,19 @@ func (c *Client) ExchangeCode(ctx context.Context, code, codeVerifier, nonce str
 		return Result{}, providerError(ctx, err)
 	}
 
-	idToken, err := c.verifyLoginToken(ctx, token, nonce)
-	if err != nil {
-		return Result{}, err
+	idToken, err := c.verifyIDToken(ctx, token.Extra("id_token"), token)
+	if err != nil || !c.validLoginClaims(idToken, nonce) {
+		return Result{}, errInvalid
 	}
 
 	return Result{Token: token, IDToken: idToken}, nil
 }
 
-func (c *Client) verifyLoginToken(ctx context.Context, token *oauth2.Token, nonce string) (*oidc.IDToken, error) {
-	raw, ok := loginTokenValue(token)
-	if !ok {
-		return nil, errInvalid
-	}
-	//nolint:contextcheck // Cached key sets must not retain request contexts.
-	idToken, err := c.currentVerifier().Verify(ctx, raw)
-	if err != nil || !validLoginIdentity(idToken, nonce) {
-		return nil, errInvalid
+func (c *Client) validLoginClaims(token *oidc.IDToken, nonce string) bool {
+	if token.Nonce != nonce {
+		return false
 	}
 
-	if !c.validLoginClaims(idToken) {
-		return nil, errInvalid
-	}
-
-	if idToken.AccessTokenHash != "" && idToken.VerifyAccessToken(token.AccessToken) != nil {
-		return nil, errInvalid
-	}
-
-	return idToken, nil
-}
-
-func loginTokenValue(token *oauth2.Token) (string, bool) {
-	raw, ok := token.Extra("id_token").(string)
-
-	return raw, ok && raw != "" && strings.EqualFold(token.TokenType, "Bearer")
-}
-
-func validLoginIdentity(token *oidc.IDToken, nonce string) bool {
-	return token.Nonce == nonce && token.Subject != "" && !token.IssuedAt.IsZero() && !token.IssuedAt.After(time.Now())
-}
-
-func (c *Client) validLoginClaims(token *oidc.IDToken) bool {
 	var extra struct {
 		AuthorizedParty string `json:"azp"`
 	}

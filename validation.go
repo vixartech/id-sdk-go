@@ -2,10 +2,7 @@ package id
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"slices"
@@ -13,15 +10,6 @@ import (
 
 	"golang.org/x/oauth2"
 )
-
-func randomValue() (string, error) {
-	var value [32]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", fmt.Errorf("generate login transaction: %w", err)
-	}
-
-	return base64.RawURLEncoding.EncodeToString(value[:]), nil
-}
 
 func providerError(ctx context.Context, err error) error {
 	var response *oauth2.RetrieveError
