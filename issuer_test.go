@@ -32,6 +32,7 @@ type testIssuer struct {
 	overrides          map[string]any
 	refreshClaims      map[string]any
 	userInfoSubject    string
+	userInfoType       string
 	userInfoSigned     map[string]any
 	jwksState          atomic.Int32
 	badSignature       bool
@@ -199,6 +200,10 @@ func (s *testIssuer) userInfo(w http.ResponseWriter, r *http.Request) {
 		writeBytes(s.t, w, []byte(signedToken(s.t, s.key, claims, s.badSignature)))
 
 		return
+	}
+
+	if s.userInfoType != "" {
+		w.Header().Set("Content-Type", s.userInfoType)
 	}
 
 	writeJSON(s.t, w, map[string]any{"sub": s.userInfoSubject, "preferred_username": "reader"})

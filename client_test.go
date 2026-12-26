@@ -115,6 +115,7 @@ func TestLogin(t *testing.T) {
 		{"Introspection", checkIntrospection},
 		{"UserInfo", checkUserInfo},
 		{"SignedUserInfo", checkSignedUserInfo},
+		{"MalformedSignedUserInfoType", checkMalformedSignedUserInfoType},
 		{"UserInfoKeyExpiry", checkUserInfoKeyExpiry},
 		{"WrongIssuer", checkWrongIssuer},
 		{"UserInfoStatus", checkUserInfoStatus},
@@ -440,6 +441,19 @@ func checkUserInfo(t *testing.T, l login) {
 
 	if _, checkErr := confidential.UserInfo(ctx, "access"); !errors.Is(checkErr, id.ErrInvalid) {
 		t.Fatalf("accepted userinfo without subject: %v", checkErr)
+	}
+}
+
+func checkMalformedSignedUserInfoType(t *testing.T, l login) {
+	t.Helper()
+
+	client := l.issuer.client(t, id.Config{ClientSecret: "secret"})
+	identity := l.identity(t)
+
+	l.issuer.userInfoType = "application/jwt; charset="
+
+	if _, err := client.UserInfoVerified(t.Context(), "access", identity); !errors.Is(err, id.ErrInvalid) {
+		t.Fatalf("malformed JWT response: got %v, expected ErrInvalid", err)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,12 +52,9 @@ func (transport *userinfoTransport) RoundTrip(request *http.Request) (*http.Resp
 		return nil, ErrUnavailable
 	}
 
-	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil {
-		mediaType = ""
-	}
-
-	transport.signed.Store(mediaType == "application/jwt")
+	// Malformed parameters must not turn a signed response into plain JSON.
+	mediaType, _, _ := strings.Cut(response.Header.Get("Content-Type"), ";")
+	transport.signed.Store(strings.EqualFold(strings.TrimSpace(mediaType), "application/jwt"))
 
 	response.Body = http.MaxBytesReader(nil, response.Body, defaultTokenLimit)
 	if transport.signed.Load() {
