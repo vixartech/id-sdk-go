@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -163,4 +164,56 @@ func TestLazyClientRefreshesExpiredDiscoveryAndFailsClosed(t *testing.T) {
 
 	unavailable.Store(false)
 	discover(t, client)
+}
+
+func TestLazyClientSharesDiscoveryWithConcurrentCallers(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	client := newLazyClient(t, 0, func() bool {
+		calls.Add(1)
+
+		return false
+	})
+
+	results := concurrentDiscovery(t, client)
+	if results[0] == nil || calls.Load() != 1 {
+		t.Fatalf("expected one successful discovery, got %d calls", calls.Load())
+	}
+
+	for _, result := range results[1:] {
+		if result != results[0] {
+			t.Fatal("discovery returned different clients")
+		}
+	}
+}
+
+func concurrentDiscovery(t *testing.T, client *id.LazyClient) []*id.Client {
+	t.Helper()
+
+	const callers = 16
+
+	var group sync.WaitGroup
+
+	start := make(chan struct{})
+
+	results := make([]*id.Client, callers)
+	for i := range results {
+		group.Go(func() {
+			<-start
+
+			discovered, err := client.Client(t.Context())
+			if err != nil {
+				t.Errorf("discovery: %v", err)
+			}
+
+			results[i] = discovered
+		})
+	}
+
+	close(start)
+	group.Wait()
+
+	return results
 }
