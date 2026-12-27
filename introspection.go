@@ -52,7 +52,7 @@ func (a *Audience) UnmarshalJSON(data []byte) error {
 func (c *Client) Inspect(ctx context.Context, token string) (Introspection, error) {
 	var result Introspection
 	if c.config.ClientSecret == "" || token == "" || c.introspectionURL == "" {
-		return result, errInvalid
+		return result, ErrInvalid
 	}
 
 	response, err := c.postToken(ctx, c.introspectionURL, token)

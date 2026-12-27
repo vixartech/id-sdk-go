@@ -12,7 +12,7 @@ import (
 // Revoke asks the provider to revoke a token. It does not end the app's session.
 func (c *Client) Revoke(ctx context.Context, token string) error {
 	if token == "" || c.revocationURL == "" {
-		return errInvalid
+		return ErrInvalid
 	}
 
 	_, err := c.postToken(ctx, c.revocationURL, token)
@@ -23,13 +23,13 @@ func (c *Client) Revoke(ctx context.Context, token string) error {
 func (c *Client) verifyIDToken(ctx context.Context, value any, access *oauth2.Token) (*oidc.IDToken, error) {
 	raw, ok := value.(string)
 	if !ok || raw == "" || !strings.EqualFold(access.TokenType, "Bearer") {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	//nolint:contextcheck // Cached key sets must not retain request contexts.
 	token, err := c.currentVerifier().Verify(ctx, raw)
 	if err != nil || !validToken(token, access.AccessToken) {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	return token, nil

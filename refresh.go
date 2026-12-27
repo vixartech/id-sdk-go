@@ -14,7 +14,7 @@ import (
 // Any returned ID token is not verified and must not be used for authentication.
 func (c *Client) Refresh(ctx context.Context, refreshToken string) (*oauth2.Token, error) {
 	if refreshToken == "" {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	ctx = oidc.ClientContext(ctx, c.http)
@@ -36,8 +36,8 @@ func (c *Client) Refresh(ctx context.Context, refreshToken string) (*oauth2.Toke
 // Serialize refreshes and atomically replace rotated tokens. On any error, end
 // the application session: the provider may already have rotated the token.
 func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, original Identity) (Result, error) {
-	if !c.validOriginalIdentity(original) {
-		return Result{}, errInvalid
+	if !original.validFor(c.issuer, c.config.ClientID) {
+		return Result{}, ErrInvalid
 	}
 
 	token, err := c.Refresh(ctx, refreshToken)
@@ -52,7 +52,7 @@ func (c *Client) RefreshVerified(ctx context.Context, refreshToken string, origi
 
 	idToken, err := c.verifyIDToken(oidc.ClientContext(ctx, c.http), rawValue, token)
 	if err != nil || !matchesOriginalIdentity(idToken, original) || !validRefreshedClaims(idToken, original) {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	return Result{Token: token, IDToken: idToken}, nil

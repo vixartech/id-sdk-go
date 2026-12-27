@@ -7,20 +7,29 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	id "github.com/vixartech/id-sdk-go"
 )
 
 const (
 	testSubject  = "user"
 	testClientID = "app"
 )
+
+var issuerKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
 
 type testIssuer struct {
 	t                  *testing.T
@@ -261,4 +270,94 @@ func parseTestForm(t *testing.T, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		t.Errorf("parse request form: %v", err)
 	}
+}
+
+type login struct {
+	issuer      *testIssuer
+	client      *id.Client
+	callback    *url.URL
+	transaction id.Transaction
+}
+
+func startLogin(t *testing.T) login {
+	t.Helper()
+
+	key, err := issuerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := newIssuer(t, key)
+	client := s.client(t, id.Config{})
+
+	location, transaction, err := client.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authorize := parseURL(t, location)
+
+	s.nonce, s.challenge = authorize.Query().Get("nonce"), authorize.Query().Get("code_challenge")
+	if authorize.Query().Get("code_challenge_method") != "S256" || s.nonce != transaction.Nonce {
+		t.Fatal("incorrect authorization request")
+	}
+
+	callback := parseURL(t, fmt.Sprintf("%s/callback?code=code&state=%s", s.url, transaction.State))
+
+	return login{s, client, callback, transaction}
+}
+
+func (s *testIssuer) client(t *testing.T, cfg id.Config) *id.Client {
+	t.Helper()
+
+	cfg.Issuer = s.url
+	cfg.ClientID = testClientID
+
+	if cfg.RedirectURI == "" {
+		cfg.RedirectURI = s.url + "/callback"
+	}
+
+	client, err := id.New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return client
+}
+
+func (l login) identity(t *testing.T) id.Identity {
+	t.Helper()
+
+	result, err := l.client.Complete(t.Context(), l.callback, l.transaction)
+	if err != nil || result.IDToken.Subject != testSubject {
+		t.Fatalf("valid callback: %v", err)
+	}
+
+	identity, err := result.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored, err := json.Marshal(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var restored id.Identity
+	if decodeErr := json.Unmarshal(stored, &restored); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+
+	return restored
+}
+
+func parseURL(t *testing.T, value string) *url.URL {
+	t.Helper()
+
+	parsed, err := url.Parse(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return parsed
 }

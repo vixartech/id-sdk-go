@@ -32,7 +32,7 @@ func (c *Client) Start() (string, Transaction, error) {
 // Store the transaction securely, bind it to the initiating browser, and use it once.
 func (c *Client) AuthorizationURL(transaction Transaction) (string, error) {
 	if !validLoginTransaction(transaction) {
-		return "", errInvalid
+		return "", ErrInvalid
 	}
 
 	return c.config.AuthCodeURL(transaction.State, oauth2.S256ChallengeOption(transaction.CodeVerifier),
@@ -43,17 +43,17 @@ func (c *Client) AuthorizationURL(transaction Transaction) (string, error) {
 // The caller must consume the transaction once before invoking this method.
 func (c *Client) Complete(ctx context.Context, callback *url.URL, transaction Transaction) (Result, error) {
 	if !validLoginTransaction(transaction) || callback == nil {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	expected, err := url.Parse(c.config.RedirectURL)
 	if err != nil || !sameCallback(callback, expected) {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	query, err := url.ParseQuery(callback.RawQuery)
 	if err != nil || !validCallbackQuery(query, expected.Query(), transaction.State) {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	return c.ExchangeCode(ctx, query.Get("code"), transaction.CodeVerifier, transaction.Nonce)
@@ -79,7 +79,7 @@ func validCallbackQuery(actual, expected url.Values, state string) bool {
 // Complete when the application has the full callback and transaction.
 func (c *Client) ExchangeCode(ctx context.Context, code, codeVerifier, nonce string) (Result, error) {
 	if code == "" || !validProof(codeVerifier) || !validProof(nonce) {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	ctx = oidc.ClientContext(ctx, c.http)
@@ -91,7 +91,7 @@ func (c *Client) ExchangeCode(ctx context.Context, code, codeVerifier, nonce str
 
 	idToken, err := c.verifyIDToken(ctx, token.Extra("id_token"), token)
 	if err != nil || !c.validLoginClaims(idToken, nonce) {
-		return Result{}, errInvalid
+		return Result{}, ErrInvalid
 	}
 
 	return Result{Token: token, IDToken: idToken}, nil

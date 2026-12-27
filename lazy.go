@@ -17,7 +17,7 @@ type LazyClient struct {
 
 // NewLazyClient validates configuration without contacting the issuer.
 func NewLazyClient(cfg Config) (*LazyClient, error) {
-	if !validConfig(cfg) {
+	if !cfg.valid() {
 		return nil, ErrInvalid
 	}
 
@@ -61,7 +61,7 @@ func (l *LazyClient) discover(ctx context.Context) (*Client, error) {
 	}
 
 	l.client = client
-	l.expiresAt = time.Now().Add(cacheTTL(l.config.CacheTTL))
+	l.expiresAt = time.Now().Add(l.config.cacheTTL())
 
 	return client, nil
 }

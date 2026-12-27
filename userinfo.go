@@ -14,7 +14,7 @@ import (
 // by the verified login. Prefer UserInfoVerified when that identity is available.
 func (c *Client) UserInfo(ctx context.Context, token string) (*oidc.UserInfo, error) {
 	if token == "" || c.userinfoURL == "" {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	client, transport := c.userInfoHTTPClient()
@@ -26,11 +26,11 @@ func (c *Client) UserInfo(ctx context.Context, token string) (*oidc.UserInfo, er
 	}
 
 	if info.Subject == "" {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	if transport.signed.Load() && !c.validSignedUserInfo(ctx, info, transport.signedBody) {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	return info, nil
@@ -77,8 +77,8 @@ func (c *Client) validSignedUserInfo(ctx context.Context, info *oidc.UserInfo, b
 // UserInfoVerified returns profile claims only if their subject matches the
 // original verified identity stored in trusted server-side session storage.
 func (c *Client) UserInfoVerified(ctx context.Context, token string, original Identity) (*oidc.UserInfo, error) {
-	if !c.validOriginalIdentity(original) {
-		return nil, errInvalid
+	if !original.validFor(c.issuer, c.config.ClientID) {
+		return nil, ErrInvalid
 	}
 
 	info, err := c.UserInfo(ctx, token)
@@ -87,7 +87,7 @@ func (c *Client) UserInfoVerified(ctx context.Context, token string, original Id
 	}
 
 	if info.Subject != original.Subject {
-		return nil, errInvalid
+		return nil, ErrInvalid
 	}
 
 	return info, nil

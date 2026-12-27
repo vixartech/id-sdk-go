@@ -99,8 +99,3 @@ func retainsQuery(actual, expected url.Values) bool {
 
 	return true
 }
-
-func validConfig(cfg Config) bool {
-	return cfg.ClientID != "" && validIssuerURL(cfg.Issuer) &&
-		validRedirectURL(cfg.RedirectURI) && cfg.MaxTokenResponseBytes >= 0 && cfg.CacheTTL >= 0
-}
